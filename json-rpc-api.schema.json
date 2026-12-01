@@ -795,7 +795,6 @@
         "filesystem",
         "connection",
         "mqtt",
-        "homeassistant",
         "event_queue"
       ],
       "properties": {
@@ -834,10 +833,6 @@
           "$ref": "#/definitions/connectionInfo"
         },
         "mqtt": {
-          "type": "object",
-          "additionalProperties": true
-        },
-        "homeassistant": {
           "type": "object",
           "additionalProperties": true
         },

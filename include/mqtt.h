@@ -47,9 +47,6 @@ public:
     void publishIna219(const String& payload);
 #endif
 
-    void initHomeAssistant();
-    void handleHomeAssistantCommand(const String& message);
-
 private:
     void connectDelayed(int delay = 2000);
     void connect();
@@ -59,27 +56,6 @@ private:
     void publish(const String& topic, const String& data, bool retain);
 
     String buildTopic(const String& suffix);
-
-    // Home Assistant specific
-    bool _haEnabled = false;
-    String _haDiscoveryPrefix;
-    String _haNodeId;
-    String _haUniqueId;
-    String _haObjectId;
-    bool _haConfigPublished = false;
-    
-    // Home Assistant methods
-    void publishHomeAssistantConfig();
-    void publishHAState(const ChannelOutput& raw, const HSVCT* pHsv);
-    void processHACommand(const String& message);
-    void publishChannelConfig(const String& channelName);
-    void publishChannelState(const String& channelName, const ChannelOutput& raw);
-    void handleChannelCommand(const String& channelName, const String& message);
-    
-    // Helper methods for dynamic color mode support
-    int getCurrentColorMode();
-    void getActiveChannelNames(Vector<String>& channels);
-    void getSupportedColorModes(Vector<String>& modes);
 
     MqttClient* mqtt = nullptr;
     bool _running = false;
