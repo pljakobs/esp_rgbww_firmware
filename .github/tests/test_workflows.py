@@ -34,27 +34,26 @@ class WorkflowPolicyTests(unittest.TestCase):
         dockerfile = (ROOT / "docker/Dockerfile").read_text()
         initialize = dockerfile.index("git submodule update --init Sming/Libraries/Esp32HardwarePwm")
         copy = dockerfile.index("COPY docker/patches/")
-        check = dockerfile.index("git apply --check /opt/firmware-patches/sming-cross-core-wakeup.patch")
-        pwm_check = dockerfile.index(
-            "git -C Sming/Libraries/Esp32HardwarePwm apply --check /opt/firmware-patches/pwm-worker-affinity.patch")
-        apply = dockerfile.index("&& git apply /opt/firmware-patches/sming-cross-core-wakeup.patch")
-        pwm_apply = dockerfile.index(
-            "&& git -C Sming/Libraries/Esp32HardwarePwm apply /opt/firmware-patches/pwm-worker-affinity.patch")
+        script_copy = dockerfile.index("COPY tools/sming-patches.sh")
+        apply = dockerfile.index("bash /opt/firmware-patches/sming-patches.sh apply")
         build = dockerfile.index("make python-requirements")
         self.assertLess(initialize, copy)
-        self.assertLess(copy, check)
-        self.assertLess(check, pwm_check)
-        self.assertLess(pwm_check, apply)
-        self.assertLess(apply, pwm_apply)
-        self.assertLess(pwm_apply, build)
-        for name in ("sming-cross-core-wakeup.patch", "pwm-worker-affinity.patch"):
+        self.assertLess(copy, script_copy)
+        self.assertLess(script_copy, apply)
+        self.assertLess(apply, build)
+        manifest = (ROOT / "tools/sming-patches.sh").read_text().split("MANIFEST=(", 1)[1].split(")", 1)[0]
+        self.assertNotIn("pwm-worker-affinity.patch", manifest)
+        for name in ("sming-dispatch-instrumentation.patch", "sming-cross-core-wakeup.patch",
+                     "sming-esp32-sdk-components.patch"):
+            self.assertIn(name, manifest)
             self.assertTrue((ROOT / "docker/patches" / name).is_file())
 
     def test_container_records_firmware_patch_revision(self):
         build = step(workflow("build-container.yml"), "build", "Build and push Docker image")["with"]
         self.assertIn("pjakobs/sming:firmware-${{ github.sha }}", build["tags"])
         self.assertIn("io.lightinator.firmware.revision=${{ github.sha }}", build["labels"])
-        self.assertIn("io.lightinator.framework.patches=sming-cross-core-wakeup,pwm-worker-affinity",
+        self.assertIn("io.lightinator.framework.patches=sming-dispatch-instrumentation,"
+                      "sming-cross-core-wakeup,sming-esp32-sdk-components",
                       build["labels"])
 
     def test_container_dispatch_preserves_exact_source_revision(self):

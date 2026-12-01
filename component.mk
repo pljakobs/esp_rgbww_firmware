@@ -183,8 +183,9 @@ USER_CFLAGS += -DGDBSTUB_BREAK_ON_INIT=$(GDBSTUB_BREAK_ON_INIT)
 # Keep format-string type checking strict even when global WERROR is disabled in CI.
 USER_CFLAGS += -Wformat -Werror=format
 ifneq ($(strip $(LED_WORKER_CORE)),)
-USER_CFLAGS += -DRGBWW_SERVICE_CORE=$(LED_WORKER_CORE) -DHWPWM_SERVICE_CORE=$(LED_WORKER_CORE)
+USER_CFLAGS += -DRGBWW_SERVICE_CORE=$(LED_WORKER_CORE)
 endif
+export HWPWM_SERVICE_CORE ?= $(LED_WORKER_CORE)
 
 FADE_TIMING_DIAGNOSTICS ?= 0
 COMPONENT_VARS += FADE_TIMING_DIAGNOSTICS
@@ -306,3 +307,14 @@ endif
 	@echo
 	$(Q) python3 $(PROJECT_DIR)/tools/su_report.py \
 		$(PROJECT_DIR)/out/$(SMING_ARCH) $(STACK_REPORT_TOP) $(STACK_REPORT_BYTES)
+
+# ---------------------------------------------------------------------------
+# Lightinator-only Sming patches
+# ---------------------------------------------------------------------------
+# Out-of-tree patches in docker/patches/ that must never be committed to the
+# Sming fork. They are applied as uncommitted working-tree changes to the
+# Sming checkout referenced by $(SMING_HOME), both locally and in the CI
+# container build (docker/Dockerfile). See tools/sming-patches.sh.
+.PHONY: sming-patches-apply sming-patches-check sming-patches-revert
+sming-patches-apply sming-patches-check sming-patches-revert: sming-patches-%:
+	$(Q) SMING_HOME=$(SMING_HOME) $(PROJECT_DIR)/tools/sming-patches.sh $*

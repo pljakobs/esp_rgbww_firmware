@@ -1,0 +1,232 @@
+diff --git a/Sming/Arch/Esp32/Components/esp32/src/include/esp_tasks.h b/Sming/Arch/Esp32/Components/esp32/src/include/esp_tasks.h
+--- a/Sming/Arch/Esp32/Components/esp32/src/include/esp_tasks.h
++++ b/Sming/Arch/Esp32/Components/esp32/src/include/esp_tasks.h
+@@ -25,2 +25,44 @@
++typedef struct {
++	uint64_t batch_total_us;
++	uint32_t batches;
++	uint32_t events;
++	uint32_t batch_max_us;
++	uint32_t batch_max_events;
++	uint32_t sampled_queue_peak;
++	uint32_t event_post_failures;
++	uint32_t mailbox_post_attempts;
++	uint32_t mailbox_post_failures;
++} sming_dispatch_stats_t;
++
++/** Snapshot and reset debug counters; false when unavailable. Not ISR-safe. */
++bool sming_dispatch_stats_take(sming_dispatch_stats_t* stats);
++
++enum { SMING_DISPATCH_TRACE_LENGTH = 32 };
++
++typedef struct {
++	uint64_t started_us;
++	uint32_t elapsed_us;
++	uint32_t batch;
++	os_signal_t sig;
++	os_param_t par;
++} sming_dispatch_trace_entry_t;
++
++typedef struct {
++	uint64_t failed_us;
++	uint32_t queue_depth;
++	uint32_t failures;
++	uint32_t count;
++	uint32_t overwritten;
++	bool active;
++	sming_dispatch_trace_entry_t current;
++	sming_dispatch_trace_entry_t entries[SMING_DISPATCH_TRACE_LENGTH];
++} sming_dispatch_trace_t;
++
++/** Take the first frozen mailbox-failure trace, oldest entry first, and rearm.
++ * Returns false if none is pending or tracing is unavailable. Not ISR-safe.
++ * current.elapsed_us is elapsed time at failure, not a completed duration.
++ */
++bool sming_dispatch_trace_take(sming_dispatch_trace_t* trace);
++
+ #ifdef __cplusplus
+ }
+diff --git a/Sming/Arch/Esp32/Components/esp32/src/tasks.cpp b/Sming/Arch/Esp32/Components/esp32/src/tasks.cpp
+--- a/Sming/Arch/Esp32/Components/esp32/src/tasks.cpp
++++ b/Sming/Arch/Esp32/Components/esp32/src/tasks.cpp
+@@ -4,3 +4,4 @@
++#include <esp_timer.h>
+ 
+ #ifndef DISABLE_NETWORK
+ #include <lwip/tcpip.h>
+@@ -13,4 +14,9 @@
++
++#ifndef SMING_RELEASE
++DRAM_ATTR portMUX_TYPE statsMux = portMUX_INITIALIZER_UNLOCKED;
++DRAM_ATTR sming_dispatch_stats_t dispatchStats{};
++#endif
+ 
+ #ifdef DISABLE_NETWORK
+ 
+ void sming_task_loop(void*)
+@@ -29,2 +35,17 @@
++#ifndef SMING_RELEASE
++DRAM_ATTR sming_dispatch_trace_entry_t traceEntries[SMING_DISPATCH_TRACE_LENGTH]{};
++DRAM_ATTR sming_dispatch_trace_entry_t traceCurrent{};
++DRAM_ATTR sming_dispatch_trace_entry_t traceFailedCurrent{};
++DRAM_ATTR uint64_t traceFailedUs;
++DRAM_ATTR uint32_t traceNext;
++DRAM_ATTR uint32_t traceCount;
++DRAM_ATTR uint32_t traceOverwritten;
++DRAM_ATTR uint32_t traceBatch;
++DRAM_ATTR uint32_t traceFailures;
++DRAM_ATTR uint32_t traceQueueDepth;
++DRAM_ATTR bool traceActive;
++DRAM_ATTR bool traceFailedActive;
++#endif
++
+ /**
+  * @brief Process all messages in the Sming event queue
+@@ -35,1 +56,4 @@
++#ifndef SMING_RELEASE
++	const auto startedUs = esp_timer_get_time();
++#endif
+ 	eventQueueFlag = false;
+@@ -38,2 +62,9 @@
++#ifndef SMING_RELEASE
++	const auto queued = messageCount;
++	uint32_t processed = 0;
++	portENTER_CRITICAL(&statsMux);
++	const auto batch = ++traceBatch;
++	portEXIT_CRITICAL(&statsMux);
++#endif
+ 	os_event_t evt;
+ 	while(messageCount-- && xQueueReceive(eventQueue, &evt, 0) == pdTRUE) {
+@@ -40,1 +71,7 @@
++#ifndef SMING_RELEASE
++		portENTER_CRITICAL(&statsMux);
++		traceCurrent = {uint64_t(esp_timer_get_time()), 0, batch, evt.sig, evt.par};
++		traceActive = true;
++		portEXIT_CRITICAL(&statsMux);
++#endif
+ 		taskCallback(&evt);
+@@ -41,1 +78,17 @@
++#ifndef SMING_RELEASE
++		portENTER_CRITICAL(&statsMux);
++		if(traceFailures == 0) {
++			traceCurrent.elapsed_us = uint32_t(uint64_t(esp_timer_get_time()) - traceCurrent.started_us);
++			traceEntries[traceNext] = traceCurrent;
++			traceNext = (traceNext + 1) % SMING_DISPATCH_TRACE_LENGTH;
++			if(traceCount < SMING_DISPATCH_TRACE_LENGTH) {
++				++traceCount;
++			} else {
++				++traceOverwritten;
++			}
++		}
++		traceActive = false;
++		portEXIT_CRITICAL(&statsMux);
++		++processed;
++#endif
+ 	}
+@@ -42,3 +95,20 @@
++#ifndef SMING_RELEASE
++	const auto elapsedUs = uint32_t(esp_timer_get_time() - startedUs);
++	portENTER_CRITICAL(&statsMux);
++	++dispatchStats.batches;
++	dispatchStats.events += processed;
++	dispatchStats.batch_total_us += elapsedUs;
++	if(elapsedUs > dispatchStats.batch_max_us) {
++		dispatchStats.batch_max_us = elapsedUs;
++	}
++	if(processed > dispatchStats.batch_max_events) {
++		dispatchStats.batch_max_events = processed;
++	}
++	if(queued > dispatchStats.sampled_queue_peak) {
++		dispatchStats.sampled_queue_peak = queued;
++	}
++	portEXIT_CRITICAL(&statsMux);
++#endif
+ }
+ 
+ /**
+@@ -56,1 +126,19 @@
++#ifndef SMING_RELEASE
++		portENTER_CRITICAL_ISR(&statsMux);
++		++dispatchStats.mailbox_post_attempts;
++		if(err == ERR_MEM) {
++			++dispatchStats.mailbox_post_failures;
++			if(traceFailures == 0) {
++				traceFailedUs = uint64_t(esp_timer_get_time());
++				traceQueueDepth = uxQueueMessagesWaitingFromISR(eventQueue);
++				traceFailedActive = traceActive;
++				if(traceActive) {
++					traceFailedCurrent = traceCurrent;
++					traceFailedCurrent.elapsed_us = uint32_t(traceFailedUs - traceCurrent.started_us);
++				}
++			}
++			++traceFailures;
++		}
++		portEXIT_CRITICAL_ISR(&statsMux);
++#endif
+ 		return (err == ERR_NEED_SCHED);
+@@ -65,2 +153,55 @@
++
++bool sming_dispatch_trace_take(sming_dispatch_trace_t* trace)
++{
++#if !defined(SMING_RELEASE) && !defined(DISABLE_NETWORK)
++	if(trace == nullptr) {
++		debug_e("TQ: Null dispatcher trace output");
++		return false;
++	}
++	portENTER_CRITICAL(&statsMux);
++	if(traceFailures == 0) {
++		portEXIT_CRITICAL(&statsMux);
++		return false;
++	}
++	trace->failed_us = traceFailedUs;
++	trace->queue_depth = traceQueueDepth;
++	trace->failures = traceFailures;
++	trace->count = traceCount;
++	trace->overwritten = traceOverwritten;
++	trace->active = traceFailedActive;
++	trace->current = traceFailedActive ? traceFailedCurrent : sming_dispatch_trace_entry_t{};
++	const auto first = (traceNext + SMING_DISPATCH_TRACE_LENGTH - traceCount) % SMING_DISPATCH_TRACE_LENGTH;
++	for(uint32_t i = 0; i < traceCount; ++i) {
++		trace->entries[i] = traceEntries[(first + i) % SMING_DISPATCH_TRACE_LENGTH];
++	}
++	traceFailures = 0;
++	traceCount = 0;
++	traceNext = 0;
++	traceOverwritten = 0;
++	portEXIT_CRITICAL(&statsMux);
++	return true;
++#else
++	(void)trace;
++	return false;
++#endif
++}
++
++bool sming_dispatch_stats_take(sming_dispatch_stats_t* stats)
++{
++#if !defined(SMING_RELEASE) && !defined(DISABLE_NETWORK)
++	if(stats == nullptr) {
++		debug_e("TQ: Null dispatcher statistics output");
++		return false;
++	}
++	portENTER_CRITICAL(&statsMux);
++	*stats = dispatchStats;
++	dispatchStats = {};
++	portEXIT_CRITICAL(&statsMux);
++	return true;
++#else
++	(void)stats;
++	return false;
++#endif
++}
+ 
+ bool system_os_task(os_task_t callback, uint8_t prio, os_event_t* queue, uint8_t qlen)
+@@ -125,4 +266,9 @@
++#ifndef SMING_RELEASE
++		portENTER_CRITICAL_ISR(&statsMux);
++		++dispatchStats.event_post_failures;
++		portEXIT_CRITICAL_ISR(&statsMux);
++#endif
+ 		return false;
+ 	}
+ 
+ #ifndef DISABLE_NETWORK
