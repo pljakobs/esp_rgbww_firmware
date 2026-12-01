@@ -448,7 +448,6 @@ envelope (WebSocket / TCP event server / MQTT) without redefining its shape.
 | File | Layer | Role |
 |---|---|---|
 | [value-types.cfgdb](value-types.cfgdb) | scalars | Reusable constrained primitives (`string-value`, `raw-value`, `hue-value`, `error-code`, …). |
-| [homeassistant.cfgdb](homeassistant.cfgdb) | Home Assistant | Home Assistant MQTT command, state, discovery, and info payload schemas. |
 | [params.cfgdb](params.cfgdb) | payload | Transport-independent body objects. This is exactly what the HTTP interface sends and receives, and also what becomes the JSON-RPC `params`/`result`. |
 | [jsonrpc.cfgdb](jsonrpc.cfgdb) | framing | A root `oneOf` of message bodies. The ConfigDB library emits the `{"jsonrpc":"2.0",…}` envelope and selects the `params`/`result`/`error` key from `Message::kind`; each member references the body shape it frames. |
 
@@ -465,8 +464,7 @@ populates one payload object and either transport can render it.
 ### Authoring rule
 
 Define a reusable transport-independent body once in [params.cfgdb](params.cfgdb)
-`$defs` and reference it. Keep Home Assistant-specific MQTT schemas in
-[homeassistant.cfgdb](homeassistant.cfgdb). Add a [jsonrpc.cfgdb](jsonrpc.cfgdb)
+`$defs` and reference it. Add a [jsonrpc.cfgdb](jsonrpc.cfgdb)
 root member only when a body is actually sent over a framed transport; HTTP-only
 bodies need no framing entry. Primitive constraints belong in
 [value-types.cfgdb](value-types.cfgdb), never inlined.
@@ -489,8 +487,7 @@ so the layering intent stays legible until they are reconciled:
 - **Orphaned payload `$defs`.** [params.cfgdb](params.cfgdb) already carries
    `wifi-status-params`, `transition-finished-params`, `clock-slave-status-params`
    and `keep-alive-params`, which duplicate (or should back) those inline bodies
-   but are currently referenced nowhere. [homeassistant.cfgdb](homeassistant.cfgdb)
-   also carries the currently unused `ha-discovery-params` definition.
+   but are currently referenced nowhere.
 - **Conflicting `error` shapes.** [params.cfgdb](params.cfgdb) `error` is
   `{code, message, data}`; the [jsonrpc.cfgdb](jsonrpc.cfgdb) inline `error`
   wraps `{error: value-types/error-msg}`; and the inline `rpc_error` adds a

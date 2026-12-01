@@ -1207,16 +1207,13 @@ void Application::startNetworkServices()
 		AppConfig::Network network(*cfg);
 		AppConfig::General general(*cfg);
 		cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt enabled: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, network.mqtt.getEnabled() ? "true" : "false");
-		String mqttClientId = network.mqtt.homeassistant.getNodeId();
-		if(mqttClientId.length() > 0) {
-			cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt client id: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, mqttClientId.c_str());
+		String mqttClientId;
+		if(general.getDeviceName().length() > 0) {
+			mqttClientId = general.getDeviceName();
 		} else {
-			if(general.getDeviceName().length() > 0) {
-				mqttClientId = general.getDeviceName();
-			} else {
-				mqttClientId = F("rgbww_") + String(WifiStation.getMAC());
-			}
+			mqttClientId = F("rgbww_") + String(WifiStation.getMAC());
 		}
+		cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt client id: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, mqttClientId.c_str());
 		mqttEnabled = network.mqtt.getEnabled();
 	} // close ConfigDB contexts before mqttclient.init() opens its own
 	mqttclient.init(); // initialize mqtt client with node name
