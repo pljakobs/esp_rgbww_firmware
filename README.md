@@ -1215,8 +1215,9 @@ recording, batch timing, and short critical sections protecting shared diagnosti
 state. Freezing allocates nothing and neither logs nor enqueues work. Reporting
 up to 33 entries adds syslog cost to the reporting callback itself. All dispatcher
 diagnostics are omitted from release builds. Firmware using these diagnostics
-needs the matching local Sming `sming_dispatch_stats_take` and
-`sming_dispatch_trace_take` APIs.
+needs the matching Sming `sming_dispatch_stats_take` and
+`sming_dispatch_trace_take` APIs, supplied by the container's dispatcher
+instrumentation patch if not already present in the Sming source.
 
 Run `python3 tests/test_dispatch_trace.py` for native dispatcher and report-format
 regressions; it compiles the local Sming source with test doubles and also checks
@@ -1426,12 +1427,19 @@ The container workflow and Dockerfile remain in this repository. Pushes to
 Sming commit SHA. The image retains the `pjakobs/sming:latest`, `develop`, and
 version tags; its OCI revision label records the Sming base source SHA.
 
-Before compiling Sming, the Dockerfile always applies the firmware-owned
-`docker/patches/sming-cross-core-wakeup.patch` and
-`docker/patches/pwm-worker-affinity.patch`. Both must pass `git apply --check`
-before either is applied; incompatible bases fail the build. Neither framework
-fork is modified. The dispatcher patch protects cross-core wakeup coordination;
-PWM affinity remains opt-in through `HWPWM_SERVICE_CORE`.
+Before compiling Sming, the Dockerfile applies the out-of-tree patch set from
+`docker/patches/` using `tools/sming-patches.sh` (idempotent: already-present
+patches are skipped, incompatible bases fail the build). The same script applies
+the identical set to a local Sming checkout via `make sming-patches-apply`
+(with `sming-patches-check` and `sming-patches-revert` companions). These
+patches are maintained out of tree and must never be committed to the Sming fork;
+the fork carries only submodule pins and temporary upstream-contribution
+commits. The instrumentation and functional wakeup patches can each be applied
+or reverted independently. The wakeup patch protects cross-core coordination
+independently of worker affinity. PWM affinity is provided by Esp32HardwarePwm's
+`HWPWM_SERVICE_CORE` build setting (empty means unpinned); Lightinator defaults
+it to `LED_WORKER_CORE`. See `docker/patches/README.md`
+for the patch inventory and workflow.
 
 The `firmware-<SHA>` image tag and `io.lightinator.firmware.revision` label
 identify the firmware revision carrying these patches. The

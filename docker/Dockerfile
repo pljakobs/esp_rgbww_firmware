@@ -45,10 +45,9 @@ RUN git submodule update --init Sming/Libraries/Esp32HardwarePwm \
         "$(git rev-parse HEAD:Sming/Libraries/Esp32HardwarePwm)"
 
 COPY docker/patches/ /opt/firmware-patches/
-RUN git apply --check /opt/firmware-patches/sming-cross-core-wakeup.patch \
-    && git -C Sming/Libraries/Esp32HardwarePwm apply --check /opt/firmware-patches/pwm-worker-affinity.patch \
-    && git apply /opt/firmware-patches/sming-cross-core-wakeup.patch \
-    && git -C Sming/Libraries/Esp32HardwarePwm apply /opt/firmware-patches/pwm-worker-affinity.patch
+COPY tools/sming-patches.sh /opt/firmware-patches/sming-patches.sh
+RUN SMING_ROOT=/opt/Sming SMING_PATCH_DIR=/opt/firmware-patches \
+        bash /opt/firmware-patches/sming-patches.sh apply
 
 SHELL ["/bin/bash", "-c"]
 WORKDIR "/opt/Sming"
