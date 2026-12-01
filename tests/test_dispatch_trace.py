@@ -237,6 +237,17 @@ class DispatchTraceTest(unittest.TestCase):
                     ).stdout
                     (source / file).write_bytes(baseline)
                 subprocess.run(["git", "init", "-q", str(root)], check=True)
+                for patch in (wakeup, instrumentation):
+                    patch_path = firmware / "docker/patches" / patch
+                    command = ["git", "-C", str(root), "apply", "--unidiff-zero"]
+                    reverse = subprocess.run(
+                        [*command, "--reverse", "--check", str(patch_path)],
+                        capture_output=True,
+                    )
+                    if reverse.returncode == 0:
+                        subprocess.run([*command, "--reverse", str(patch_path)], check=True)
+                    else:
+                        subprocess.run([*command, "--check", str(patch_path)], check=True)
                 subprocess.run(["git", "-C", str(root), "add", "Sming"], check=True)
                 patch_dir = root / "patches"
                 shutil.copytree(firmware / "docker/patches", patch_dir)
@@ -253,6 +264,22 @@ class DispatchTraceTest(unittest.TestCase):
                     manage("apply", *patches)
                     self.assertEqual(manage("apply", *patches).count("already applied"), len(patches))
                     self.assertEqual(manage("check", *patches).count("applied:"), len(patches))
+                if patches in ((), (instrumentation,)):
+                    before = [(source / file).read_bytes() for file in ("tasks.cpp", "include/esp_tasks.h")]
+                    for action in ("apply", "check", "revert"):
+                        for names in (("unknown.patch",), (instrumentation, "unknown.patch"),
+                                      ("unknown.patch", instrumentation)):
+                            result = subprocess.run(
+                                [str(firmware / "tools/sming-patches.sh"), action, *names],
+                                env=environment, capture_output=True, text=True,
+                            )
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("unknown patch 'unknown.patch'", result.stderr)
+                            self.assertEqual(result.stdout, "")
+                            self.assertEqual(
+                                [(source / file).read_bytes() for file in ("tasks.cpp", "include/esp_tasks.h")],
+                                before,
+                            )
                 if len(patches) == 2:
                     current = (source / "tasks.cpp").read_bytes()
                     if combined is None:

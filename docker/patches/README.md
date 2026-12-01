@@ -27,6 +27,8 @@ The patches are applied as *uncommitted working-tree changes*:
 
 The ordered manifest lives in `tools/sming-patches.sh`; add new patches there
 and to the container label in `.github/workflows/build-container.yml`.
+When selecting patches by name, the script validates the entire selection
+before applying, checking or reverting any of them.
 
 The two dispatcher patches are independent. Either can be applied or reverted
 with or without the other; applying both in either order gives identical source.

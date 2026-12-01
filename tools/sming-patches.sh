@@ -62,8 +62,9 @@ target_of() {
 # Select manifest entries; optional args restrict to named patches.
 select_patches() {
 	local requested=("$@") entry name found
+	SELECTED_PATCHES=()
 	if [[ ${#requested[@]} -eq 0 ]]; then
-		printf '%s\n' "${MANIFEST[@]}"
+		SELECTED_PATCHES=("${MANIFEST[@]}")
 		return
 	fi
 	for name in "${requested[@]}"; do
@@ -71,13 +72,13 @@ select_patches() {
 		found=
 		for entry in "${MANIFEST[@]}"; do
 			if [[ "${entry%%:*}" == "$name" ]]; then
-				printf '%s\n' "$entry"
+				SELECTED_PATCHES+=("$entry")
 				found=1
 			fi
 		done
 		if [[ -z "$found" ]]; then
 			echo "error: unknown patch '$name'" >&2
-			exit 1
+			return 1
 		fi
 	done
 }
@@ -99,7 +100,7 @@ patch_status() {
 
 cmd_apply() {
 	local entry name dir patch status rc=0
-	while IFS= read -r entry; do
+	for entry in "${SELECTED_PATCHES[@]}"; do
 		name="${entry%%:*}"
 		dir="$SMING_ROOT/${entry#*:}"
 		patch="$PATCH_DIR/$name"
@@ -121,28 +122,25 @@ cmd_apply() {
 			rc=1
 			;;
 		esac
-	done < <(select_patches "$@")
+	done
 	return $rc
 }
 
 cmd_check() {
 	local entry name dir status rc=0
 
-	while IFS= read -r entry; do
+	for entry in "${SELECTED_PATCHES[@]}"; do
 		name="${entry%%:*}"
 		dir="$SMING_ROOT/${entry#*:}"
 		status="$(patch_status "$PATCH_DIR/$name" "$dir")"
 		echo "$status: $name"
 		[[ "$status" == conflict || "$status" == unavailable ]] && rc=1
-	done < <(select_patches "$@")
+	done
 	return $rc
 }
 
 cmd_revert() {
-	local entries=() entry name dir patch status rc=0 i
-	while IFS= read -r entry; do
-		entries+=("$entry")
-	done < <(select_patches "$@")
+	local entries=("${SELECTED_PATCHES[@]}") entry name dir patch status rc=0 i
 	# Reverse the manifest for consistency with apply.
 	for ((i = ${#entries[@]} - 1; i >= 0; i--)); do
 		entry="${entries[i]}"
@@ -210,9 +208,10 @@ cmd_refresh() {
 cmd="${1:-}"
 shift || true
 case "$cmd" in
-apply) cmd_apply "$@" ;;
-check) cmd_check "$@" ;;
-revert) cmd_revert "$@" ;;
+apply|check|revert)
+	select_patches "$@"
+	"cmd_$cmd"
+	;;
 refresh) cmd_refresh "$@" ;;
 *) usage ;;
 esac
