@@ -262,7 +262,7 @@
     },
     "infoV2Result": {
       "type": "object",
-      "required": ["version", "device", "app", "sming", "filesystem", "connection", "mqtt", "homeassistant"],
+      "required": ["version", "device", "app", "sming", "filesystem", "connection", "mqtt"],
       "properties": {
         "version": { "type": "integer", "const": 2 },
         "device": { "type": "object", "additionalProperties": true },
@@ -274,7 +274,6 @@
         "rgbww": { "type": "object", "additionalProperties": true },
         "connection": { "$ref": "#/definitions/connectionInfo" },
         "mqtt": { "type": "object", "additionalProperties": true },
-        "homeassistant": { "type": "object", "additionalProperties": true },
         "ota": { "type": "object", "additionalProperties": true }
       },
       "additionalProperties": false

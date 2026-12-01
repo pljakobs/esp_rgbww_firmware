@@ -2,7 +2,7 @@
   "apiVersion": "1.0.0-inferred.1",
   "status": "inferred",
   "schemaHashAlgorithm": "sha256",
-  "schemaHash": "e5a0402ac166aced8e04f22687afc9da4ee07a95cd930ac23ba081791aa1d772",
+  "schemaHash": "6febb7b5f516a1ffa0ec5c792dccffc9f0c2b477e854ff2f5208672bbcd6e91f",
   "sourceSchemas": [
     {
       "database": "Definitions",
@@ -15,16 +15,16 @@
       "source": "schema/json-rpc-api.cfgdb",
       "projection": "json-rpc-api.schema.json",
       "persistent": false,
-      "sourceHash": "c280190931ddbdde5b57ce5e926521d9ae6e84940ecd088fc35209d7400029f3",
-      "projectionHash": "4e20de184beb4359840e79244f66fdfe58f0513e9fe64c8cd291181bbfcede5e"
+      "sourceHash": "3e854351caeae645918c4284d7031da502873b902f07798ef981428e17defa1d",
+      "projectionHash": "04a8f191a4b25c1cb24f3e2a0f4edb4151f40dcc3d711aeb259f85e93f6a65f4"
     },
     {
       "database": "AppConfig",
       "source": "app-config.cfgdb",
       "projection": "schema/app-config.schema.json",
       "persistent": true,
-      "sourceHash": "09ed92343fa17a78e06fbc7d29ebfe1b46aef03767d934f8507e7045e02de034",
-      "projectionHash": "57ae6311c234378bd9c1c913dbe141b00ab826f0a717aeffe04061dd9da9b353"
+      "sourceHash": "eff1032108ab704e6d157ccc8bdf1bc920b72b85f703bc033feda133e74b8156",
+      "projectionHash": "ee9ec306ae7d873b801db1391f7c7e3871a87af0d64edcf3f7821efcff751b96"
     },
     {
       "database": "AppData",

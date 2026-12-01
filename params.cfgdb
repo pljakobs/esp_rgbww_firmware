@@ -339,7 +339,6 @@
         "rgbww": { "$ref": "#/$defs/rgbww-info" },
         "connection": { "$ref": "#/$defs/connection-info" },
         "mqtt": { "$ref": "#/$defs/mqtt-info" },
-        "homeassistant": { "$ref": "homeassistant/$defs/homeassistant-info" },
         "ota": { "$ref": "#/$defs/ota-info" },
         "errors": { "$ref": "#/$defs/component-errors" }
       },
@@ -362,7 +361,6 @@
         "rgbww": { "$ref": "#/$defs/rgbww-info" },
         "connection": { "$ref": "#/$defs/connection-info" },
         "mqtt": { "$ref": "#/$defs/mqtt-info" },
-        "homeassistant": { "$ref": "homeassistant/$defs/homeassistant-info" },
         "ota": { "$ref": "#/$defs/ota-info" },
         "errors": { "$ref": "#/$defs/component-errors" }
       },
