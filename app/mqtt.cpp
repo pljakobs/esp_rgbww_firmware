@@ -237,19 +237,17 @@ int AppMqttClient::onMessageReceived(MqttClient& client, mqtt_message_t* msg)
 // deprecated/HA-mqtt) Home Assistant MQTT integration published retained
 // discovery config and state messages with the integration enabled by
 // default. Those retained messages keep stale Home Assistant entities alive
-// even after the integration was removed, so clear them once per boot.
+// even after the integration was removed, so clear them on every connect.
 //
 // The deletions are staggered on a timer so the burst cannot fill the MQTT
 // send queue (which would also reject the sync subscriptions issued during
 // onConnected), and a topic only counts as done once the client accepted the
-// message. On rejection the same topic is retried on the next tick; after a
-// disconnect the whole (idempotent) sequence restarts on reconnect, since
-// QoS0 messages queued on the old connection may never have been sent.
+// message. Acceptance only means the QoS0 message was queued, not delivered,
+// so there is deliberately no done-latch: on rejection the same topic is
+// retried on the next tick, and every (re)connect replays the whole
+// idempotent sequence in case queued deletions were lost on disconnect.
 void AppMqttClient::clearRetainedHaDiscovery()
 {
-	if(_haCleanupDone) {
-		return;
-	}
 	_haCleanupIndex = 0;
 	_haCleanupTimer.initializeMs(HA_CLEANUP_INTERVAL_MS, TimerDelegate(&AppMqttClient::sendNextHaCleanup, this))
 		.start();
@@ -257,10 +255,6 @@ void AppMqttClient::clearRetainedHaDiscovery()
 
 void AppMqttClient::sendNextHaCleanup()
 {
-	if(_haCleanupDone) {
-		_haCleanupTimer.stop();
-		return;
-	}
 	if(!mqtt || mqtt->getConnectionState() != TcpClientState::eTCS_Connected) {
 		// Connection gone; onConnected() re-arms the timer after reconnect.
 		_haCleanupTimer.stop();
@@ -289,7 +283,6 @@ void AppMqttClient::sendNextHaCleanup()
 	}
 
 	if(_haCleanupIndex >= topicCount) {
-		_haCleanupDone = true;
 		_haCleanupTimer.stop();
 		cdebug_i(APPMQTTCLIENT, "AppMqttClient::sendNextHaCleanup: " ANSI_COLOR_BLUE "cleared all retained HA discovery topics" ANSI_COLOR_RESET);
 	}

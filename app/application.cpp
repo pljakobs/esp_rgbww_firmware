@@ -735,39 +735,74 @@ void migrateWebappStore()
  * defaults on any unknown key (see migrateWebappStore above), which would
  * wipe MQTT credentials, IP and AP settings on upgrade, so strip just that
  * object before the database first loads.
+ *
+ * Returns true when the network store is safe for ConfigDB to load (legacy
+ * key absent or successfully stripped). The original file is parked at
+ * network.json.bak before anything is rewritten, so on any failure
+ * (allocation, parse, rewrite) network.json is left absent and ConfigDB
+ * starts from defaults for this boot instead of destroying the stored
+ * settings. The backup is authoritative until the migration succeeds: every
+ * boot restores it and retries, and it is only deleted after the stripped
+ * store was written successfully.
  */
-void migrateLegacyHaMqttConfig()
+bool migrateLegacyHaMqttConfig()
 {
 	const String networkPath = F(configDB_PATH "/network.json");
+	const String backupPath = F(configDB_PATH "/network.json.bak");
+
+	// A backup left by a failed earlier attempt holds the pre-migration
+	// settings; restore it and retry the migration from there.
+	if(fileExist(backupPath)) {
+		fileDelete(networkPath);
+		if(fileRename(backupPath, networkPath) < 0) {
+			cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot restore %s, retrying next boot" ANSI_COLOR_RESET, backupPath.c_str());
+			return false;
+		}
+	}
+
 	String content = fileGetContent(networkPath);
 	if(content.indexOf(F("\"homeassistant\"")) < 0) {
-		return;
+		return true;
+	}
+
+	// Park the original before any destructive step. From here on the
+	// legacy store is out of ConfigDB's load path, so a failed attempt can
+	// never trigger the unknown-key reset.
+	if(fileRename(networkPath, backupPath) < 0) {
+		// Filesystem refuses even a rename; a ConfigDB reset is then just
+		// as unlikely to persist, so leave the store untouched on disk.
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot park %s, filesystem not writable?" ANSI_COLOR_RESET, networkPath.c_str());
+		return false;
 	}
 
 	DynamicJsonDocument doc(content.length() * 2);
 	if(doc.capacity() == 0) {
-		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "out of memory, leaving %s untouched" ANSI_COLOR_RESET, networkPath.c_str());
-		return;
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "out of memory, retrying next boot" ANSI_COLOR_RESET);
+		return false;
 	}
 	if(deserializeJson(doc, content)) {
-		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot parse %s, leaving it to ConfigDB" ANSI_COLOR_RESET, networkPath.c_str());
-		return;
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot parse %s, original kept at %s" ANSI_COLOR_RESET, networkPath.c_str(), backupPath.c_str());
+		return false;
 	}
 	content = nullptr;
 
 	JsonVariant mqtt = doc[F("mqtt")];
-	if(!mqtt.is<JsonObject>() || !mqtt.as<JsonObject>().containsKey(F("homeassistant"))) {
-		return;
+	if(mqtt.is<JsonObject>()) {
+		mqtt.as<JsonObject>().remove(F("homeassistant"));
 	}
-	mqtt.as<JsonObject>().remove(F("homeassistant"));
 
 	String networkJson;
 	serializeJson(doc, networkJson);
 	if(fileSetContent(networkPath, networkJson) < 0) {
-		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "failed to rewrite %s" ANSI_COLOR_RESET, networkPath.c_str());
-		return;
+		// Remove a possibly truncated write; the backup is retried next boot.
+		fileDelete(networkPath);
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "failed to rewrite %s, retrying next boot" ANSI_COLOR_RESET, networkPath.c_str());
+		return false;
 	}
+
+	fileDelete(backupPath);
 	cdebug_i(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_BLUE "removed legacy mqtt.homeassistant object from network store" ANSI_COLOR_RESET);
+	return true;
 }
 } // namespace
 
@@ -858,7 +893,9 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 
 	// initialize config and data
 	migrateWebappStore();
-	migrateLegacyHaMqttConfig();
+	if(!migrateLegacyHaMqttConfig()) {
+		cdebug_e(APPLICATION, "Application::init: " ANSI_COLOR_RED "legacy HA config migration failed; network store parked for retry, defaults in effect this boot" ANSI_COLOR_RESET);
+	}
 	cfg =  std::make_unique<AppConfig>(configDB_PATH);
 	data = std::make_unique<AppData>(dataDB_PATH);
 	socPins = std::make_unique<Pins>(pinsDB_PATH);

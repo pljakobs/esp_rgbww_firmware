@@ -61,7 +61,6 @@ private:
 
     MqttClient* mqtt = nullptr;
     bool _running = false;
-    bool _haCleanupDone = false;
     uint8_t _haCleanupIndex = 0;
     Timer _haCleanupTimer;
     Timer _procTimer;
