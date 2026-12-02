@@ -65,69 +65,6 @@ struct WsQueuedOutput {
 	uint32_t timingId = 0;
 };
 
-/*
- * Captures every user-authored network-store setting. Values the firmware
- * persists on its own are deliberately excluded (network.mdns is written
- * from AppWIFI::_STAConnected, telemetry.num_reboots is a counter), so an
- * automatic write can never look like a deliberate user save. onConfig
- * compares this before/after an import to decide whether a POST changed
- * network settings and the stale pre-migration backup may be dropped (see
- * migrateLegacyHaMqttConfig in application.cpp).
- */
-String networkConfigFingerprint()
-{
-	AppConfig::Network network(*app.cfg);
-	String fp;
-	fp += network.connection.getDhcp() ? '1' : '0';
-	fp += '\n';
-	fp += network.connection.getIp();
-	fp += '\n';
-	fp += network.connection.getNetmask();
-	fp += '\n';
-	fp += network.connection.getGateway();
-	fp += '\n';
-	fp += network.ap.getSsid();
-	fp += '\n';
-	fp += network.ap.getPassword();
-	fp += '\n';
-	fp += network.ap.getSecured() ? '1' : '0';
-	fp += '\n';
-	fp += network.mqtt.getEnabled() ? '1' : '0';
-	fp += '\n';
-	fp += network.mqtt.getServer();
-	fp += '\n';
-	fp += String(network.mqtt.getPort());
-	fp += '\n';
-	fp += network.mqtt.getUsername();
-	fp += '\n';
-	fp += network.mqtt.getPassword();
-	fp += '\n';
-	fp += network.mqtt.getTopicBase();
-	fp += '\n';
-	fp += network.ntp.getEnabled() ? '1' : '0';
-	fp += '\n';
-	fp += network.ntp.getServer();
-	fp += '\n';
-	fp += String(network.ntp.getInterval());
-	fp += '\n';
-	fp += network.rsyslog.getEnabled() ? '1' : '0';
-	fp += '\n';
-	fp += network.rsyslog.getHost();
-	fp += '\n';
-	fp += String(network.rsyslog.getPort());
-	fp += '\n';
-	fp += network.telemetry.getStatsEnabled() ? '1' : '0';
-	fp += '\n';
-	fp += network.telemetry.getLogEnabled() ? '1' : '0';
-	fp += '\n';
-	fp += network.telemetry.getUrl();
-	fp += '\n';
-	fp += network.telemetry.getUser();
-	fp += '\n';
-	fp += network.telemetry.getPassword();
-	return fp;
-}
-
 bool parseLightSelector(const String& value, int32_t& selector, String& error)
 {
 	selector = -1;
@@ -1766,6 +1703,73 @@ bool ApplicationWebserver::preflightRequest(HttpRequest& request, HttpResponse& 
     response.setHeader(F("Expires"), F("0"));
     setCorsHeaders(response);
     return true;
+}
+
+/*
+ * Captures every user-authored network-store setting. Values the firmware
+ * persists on its own are deliberately excluded (network.mdns is written
+ * from AppWIFI::_STAConnected, telemetry.num_reboots is a counter), so an
+ * automatic write can never look like a deliberate user save. onConfig
+ * compares this before/after an import to decide whether a POST changed
+ * network settings and the stale pre-migration backup may be dropped (see
+ * migrateLegacyHaMqttConfig in application.cpp).
+ *
+ * Note: keep this outside the source regions that
+ * tests/websocket_output_test.py extracts and compiles standalone; it
+ * depends on AppConfig, which is unavailable in that harness.
+ */
+static String networkConfigFingerprint()
+{
+	AppConfig::Network network(*app.cfg);
+	String fp;
+	fp += network.connection.getDhcp() ? '1' : '0';
+	fp += '\n';
+	fp += network.connection.getIp();
+	fp += '\n';
+	fp += network.connection.getNetmask();
+	fp += '\n';
+	fp += network.connection.getGateway();
+	fp += '\n';
+	fp += network.ap.getSsid();
+	fp += '\n';
+	fp += network.ap.getPassword();
+	fp += '\n';
+	fp += network.ap.getSecured() ? '1' : '0';
+	fp += '\n';
+	fp += network.mqtt.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.mqtt.getServer();
+	fp += '\n';
+	fp += String(network.mqtt.getPort());
+	fp += '\n';
+	fp += network.mqtt.getUsername();
+	fp += '\n';
+	fp += network.mqtt.getPassword();
+	fp += '\n';
+	fp += network.mqtt.getTopicBase();
+	fp += '\n';
+	fp += network.ntp.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.ntp.getServer();
+	fp += '\n';
+	fp += String(network.ntp.getInterval());
+	fp += '\n';
+	fp += network.rsyslog.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.rsyslog.getHost();
+	fp += '\n';
+	fp += String(network.rsyslog.getPort());
+	fp += '\n';
+	fp += network.telemetry.getStatsEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.telemetry.getLogEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.telemetry.getUrl();
+	fp += '\n';
+	fp += network.telemetry.getUser();
+	fp += '\n';
+	fp += network.telemetry.getPassword();
+	return fp;
 }
 
 void ApplicationWebserver::onConfig(HttpRequest& request, HttpResponse& response)
