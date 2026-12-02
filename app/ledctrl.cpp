@@ -309,13 +309,15 @@ bool makePwmBankConfigs(const PwmSettings& settings, std::array<Esp32HardwarePwm
 		? Esp32HardwarePwm::SpreadSpectrumMode::ON : Esp32HardwarePwm::SpreadSpectrumMode::OFF;
 	const int64_t width = settings.spreadSpectrum.getWidth();
 	const int64_t subsampling = settings.spreadSpectrum.getSubsampling();
+	const int64_t gate = settings.spreadSpectrum.getGate();
 	if(primary.spreadSpectrum.mode == Esp32HardwarePwm::SpreadSpectrumMode::ON &&
-	   (width < 0 || width >= 100 || subsampling <= 0 || subsampling > UINT16_MAX)) {
+	   (width < 0 || width >= 100 || subsampling <= 0 || subsampling > UINT16_MAX || gate < 0 || gate > 100)) {
 		error = F("Invalid PWM spread spectrum settings");
 		return false;
 	}
 	primary.spreadSpectrum.WidthPercent = settings.spreadSpectrum.getWidth();
 	primary.spreadSpectrum.Subsampling = settings.spreadSpectrum.getSubsampling();
+	primary.spreadSpectrum.GateDutyPercent = settings.spreadSpectrum.getGate();
 	secondary.spreadSpectrum = primary.spreadSpectrum;
 	primary.phaseShift.mode = settings.phaseShift.getMode() ==
 		AppConfig::ContainedHardware::ContainedPwm::PhaseShiftMode::ON

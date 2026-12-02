@@ -1593,6 +1593,13 @@
                       "subsampling": {
                         "type": "integer",
                         "default": 4
+                      },
+                      "gate": {
+                        "type": "integer",
+                        "default": 30,
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Brightness gate for the FM sweep in percent of full duty: the sweep pauses while any lit channel is below this duty percentage, because timer divider changes can glitch visibly at low brightness while the EMI energy is low anyway. 0 disables the gate."
                       }
                     }
                   },
