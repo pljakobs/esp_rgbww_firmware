@@ -745,12 +745,17 @@ void migrateWebappStore()
  * is only deleted - when the serialized length matches measureJson() and
  * the file write reports exactly that many bytes.
  *
- * A backup left by a failed earlier attempt is retried on the next boot,
- * but never clobbers newer intact configuration: if a valid network.json
- * exists by then (e.g. the user saved replacement settings via /config
- * while the store was running on defaults), that file wins and the stale
- * backup is deleted; the backup is only restored when network.json is
- * absent or unparseable.
+ * A backup left by a failed earlier attempt stays authoritative until the
+ * user deliberately saves network settings via /config: that save handler
+ * deletes the stale backup (see ApplicationWebserver::onConfig), making
+ * "backup absent" the signal that the current store wins. While the backup
+ * exists it is restored over whatever network.json holds, because a valid
+ * current file mid-recovery proves nothing - booting on defaults already
+ * auto-persists the store (e.g. network.mdns is written from
+ * AppWIFI::_STAConnected). Losing manual mid-recovery edits to the original
+ * settings is acceptable; losing the original settings to such an
+ * auto-write is not. The backup itself is never overwritten or deleted on
+ * any failure path, only after a verified successful rewrite.
  */
 bool migrateLegacyHaMqttConfig()
 {
@@ -760,37 +765,18 @@ bool migrateLegacyHaMqttConfig()
 	String content = fileGetContent(networkPath);
 
 	if(fileExist(backupPath)) {
-		// Decide between the current store and the parked backup from a
-		// failed earlier attempt.
-		bool currentIntact = false;
-		if(content.length() > 0) {
-			DynamicJsonDocument probe(content.length() * 2);
-			if(probe.capacity() == 0) {
-				cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "out of memory, deferring backup recovery to next boot" ANSI_COLOR_RESET);
-				// Cannot judge either copy now; keep both for the next
-				// attempt. A legacy key in the unvalidated store must still
-				// not reach ConfigDB: such a file can only stem from the
-				// pre-migration data, so parking it over the backup is safe.
-				if(content.indexOf(F("\"homeassistant\"")) >= 0) {
-					fileDelete(backupPath);
-					fileRename(networkPath, backupPath);
-				}
-				return false;
-			}
-			currentIntact =
-				deserializeJson(probe, content) == DeserializationError::Ok && probe.as<JsonVariant>().is<JsonObject>();
+		// Mid-recovery: discard the defaults-based (or corrupt) current
+		// store and restore the backup; a deliberate /config network save
+		// would have deleted the backup already.
+		fileDelete(networkPath);
+		if(fileRename(backupPath, networkPath) < 0) {
+			// network.json is gone, so neither a legacy key nor a corrupt
+			// file can reach ConfigDB; the intact backup is retried next
+			// boot while this boot runs on defaults.
+			cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot restore %s, retrying next boot" ANSI_COLOR_RESET, backupPath.c_str());
+			return false;
 		}
-		if(currentIntact) {
-			// Settings saved after the failed migration win over the backup.
-			fileDelete(backupPath);
-		} else {
-			fileDelete(networkPath);
-			if(fileRename(backupPath, networkPath) < 0) {
-				cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot restore %s, retrying next boot" ANSI_COLOR_RESET, backupPath.c_str());
-				return false;
-			}
-			content = fileGetContent(networkPath);
-		}
+		content = fileGetContent(networkPath);
 	}
 
 	if(content.indexOf(F("\"homeassistant\"")) < 0) {
