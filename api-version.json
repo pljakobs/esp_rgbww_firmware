@@ -2,7 +2,7 @@
   "apiVersion": "1.0.0-inferred.1",
   "status": "inferred",
   "schemaHashAlgorithm": "sha256",
-  "schemaHash": "747309aa3fcb3a0c97dcab0e4fb0784c731f6bd749240769a30463d180a8fc68",
+  "schemaHash": "61310a9eb0185fc72ecd3e09fe99b22caa6d29036909eafa325fa928512779b0",
   "sourceSchemas": [
     {
       "database": "Definitions",
@@ -15,8 +15,8 @@
       "source": "schema/json-rpc-api.cfgdb",
       "projection": "json-rpc-api.schema.json",
       "persistent": false,
-      "sourceHash": "5938039504e2cf4de055c99afb02448fc4570e50e3022f12a67732c1dc13f150",
-      "projectionHash": "f5c5392206f23a971b3efd4883c348cc14bfbe512ebc08eb5d7a64cd980e36c9"
+      "sourceHash": "3d21536c3152ec6c6fa7e62a0a09b6f545ba421c8ee3f30b536eb31d8a272715",
+      "projectionHash": "20765b4c360ef5026bb60f9ddcd48a6b4a0ef785b0fca9d43ac89e8bdd15118d"
     },
     {
       "database": "AppConfig",

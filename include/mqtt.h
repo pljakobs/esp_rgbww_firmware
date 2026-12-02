@@ -54,11 +54,13 @@ private:
     int onConnected(MqttClient& client, mqtt_message_t* message);
     int onMessageReceived(MqttClient& client, mqtt_message_t* message);
     void publish(const String& topic, const String& data, bool retain);
+    void clearRetainedHaDiscovery();
 
     String buildTopic(const String& suffix);
 
     MqttClient* mqtt = nullptr;
     bool _running = false;
+    bool _haCleanupDone = false;
     Timer _procTimer;
     String _id;
     bool _firstClock = true;

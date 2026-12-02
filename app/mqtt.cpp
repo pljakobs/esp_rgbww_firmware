@@ -148,6 +148,7 @@ int AppMqttClient::onConnected(MqttClient& client, mqtt_message_t* message){
     _hasLastColor = false;
 	// Publish availability "online" to match the LWT "offline"
 	publish(buildTopic(F("availability")), F("online"), true);
+	clearRetainedHaDiscovery();
 #if HAS_INA219_EXTENSION
 	if(app.ina219) app.webserver.publishIna219(false);
 #endif
@@ -224,6 +225,33 @@ int AppMqttClient::onMessageReceived(MqttClient& client, mqtt_message_t* msg)
         }
 	}
 	return 0;
+}
+
+// Firmware builds that still contained the (now removed, parked in
+// deprecated/HA-mqtt) Home Assistant MQTT integration published retained
+// discovery config and state messages with the integration enabled by
+// default. Those retained messages keep stale Home Assistant entities alive
+// even after the integration was removed, so clear them once per boot.
+void AppMqttClient::clearRetainedHaDiscovery()
+{
+	if(_haCleanupDone) {
+		return;
+	}
+	_haCleanupDone = true;
+
+	// Reconstruct the old topic layout: <prefix>/light/<node_id>/<object>/...
+	// The old default discovery prefix was "homeassistant" and the default
+	// node id fell back to the MQTT client id with spaces replaced.
+	String nodeId = _id;
+	nodeId.trim();
+	nodeId.replace(F(" "), F("_"));
+	const String base = F("homeassistant/light/") + nodeId + '/';
+	static const char* const objects[] = {"1", "red", "green", "blue", "warm_white", "cool_white"};
+	for(auto object : objects) {
+		// Publishing a zero-length retained payload deletes the retained message.
+		publish(base + object + F("/config"), String::empty, true);
+		publish(base + object + F("/state"), String::empty, true);
+	}
 }
 
 void AppMqttClient::publish(const String& topic, const String& data, bool retain)

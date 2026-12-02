@@ -410,7 +410,8 @@
     },
     "event-queue-health": {
       "type": "object",
-      "required": ["available", "stalled", "pending", "has_dispatched", "probes", "dispatched", "enqueue_failures", "consecutive_failures", "stalls", "last_dispatch_ms_ago", "pending_ms"],
+      "description": "When available is false the statistics fields are omitted.",
+      "required": ["available"],
       "properties": {
         "available": { "$ref": "value-types/$defs/boolean-value" },
         "stalled": { "$ref": "value-types/$defs/boolean-value" },
