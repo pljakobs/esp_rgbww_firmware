@@ -739,28 +739,60 @@ void migrateWebappStore()
  * Returns true when the network store is safe for ConfigDB to load (legacy
  * key absent or successfully stripped). The original file is parked at
  * network.json.bak before anything is rewritten, so on any failure
- * (allocation, parse, rewrite) network.json is left absent and ConfigDB
- * starts from defaults for this boot instead of destroying the stored
- * settings. The backup is authoritative until the migration succeeds: every
- * boot restores it and retries, and it is only deleted after the stripped
- * store was written successfully.
+ * (allocation, parse, serialization, rewrite) network.json is left absent
+ * and ConfigDB starts from defaults for this boot instead of destroying the
+ * stored settings. The rewrite only counts as successful - and the backup
+ * is only deleted - when the serialized length matches measureJson() and
+ * the file write reports exactly that many bytes.
+ *
+ * A backup left by a failed earlier attempt is retried on the next boot,
+ * but never clobbers newer intact configuration: if a valid network.json
+ * exists by then (e.g. the user saved replacement settings via /config
+ * while the store was running on defaults), that file wins and the stale
+ * backup is deleted; the backup is only restored when network.json is
+ * absent or unparseable.
  */
 bool migrateLegacyHaMqttConfig()
 {
 	const String networkPath = F(configDB_PATH "/network.json");
 	const String backupPath = F(configDB_PATH "/network.json.bak");
 
-	// A backup left by a failed earlier attempt holds the pre-migration
-	// settings; restore it and retry the migration from there.
+	String content = fileGetContent(networkPath);
+
 	if(fileExist(backupPath)) {
-		fileDelete(networkPath);
-		if(fileRename(backupPath, networkPath) < 0) {
-			cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot restore %s, retrying next boot" ANSI_COLOR_RESET, backupPath.c_str());
-			return false;
+		// Decide between the current store and the parked backup from a
+		// failed earlier attempt.
+		bool currentIntact = false;
+		if(content.length() > 0) {
+			DynamicJsonDocument probe(content.length() * 2);
+			if(probe.capacity() == 0) {
+				cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "out of memory, deferring backup recovery to next boot" ANSI_COLOR_RESET);
+				// Cannot judge either copy now; keep both for the next
+				// attempt. A legacy key in the unvalidated store must still
+				// not reach ConfigDB: such a file can only stem from the
+				// pre-migration data, so parking it over the backup is safe.
+				if(content.indexOf(F("\"homeassistant\"")) >= 0) {
+					fileDelete(backupPath);
+					fileRename(networkPath, backupPath);
+				}
+				return false;
+			}
+			currentIntact =
+				deserializeJson(probe, content) == DeserializationError::Ok && probe.as<JsonVariant>().is<JsonObject>();
+		}
+		if(currentIntact) {
+			// Settings saved after the failed migration win over the backup.
+			fileDelete(backupPath);
+		} else {
+			fileDelete(networkPath);
+			if(fileRename(backupPath, networkPath) < 0) {
+				cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot restore %s, retrying next boot" ANSI_COLOR_RESET, backupPath.c_str());
+				return false;
+			}
+			content = fileGetContent(networkPath);
 		}
 	}
 
-	String content = fileGetContent(networkPath);
 	if(content.indexOf(F("\"homeassistant\"")) < 0) {
 		return true;
 	}
@@ -792,8 +824,14 @@ bool migrateLegacyHaMqttConfig()
 	}
 
 	String networkJson;
-	serializeJson(doc, networkJson);
-	if(fileSetContent(networkPath, networkJson) < 0) {
+	const size_t expectedLength = measureJson(doc);
+	// Guard against String running out of memory mid-serialization: a
+	// truncated document would otherwise replace the only intact store.
+	if(serializeJson(doc, networkJson) != expectedLength || networkJson.length() != expectedLength) {
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "serialization truncated, retrying next boot" ANSI_COLOR_RESET);
+		return false;
+	}
+	if(fileSetContent(networkPath, networkJson) != int(expectedLength)) {
 		// Remove a possibly truncated write; the backup is retried next boot.
 		fileDelete(networkPath);
 		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "failed to rewrite %s, retrying next boot" ANSI_COLOR_RESET, networkPath.c_str());
