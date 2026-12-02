@@ -734,6 +734,10 @@ bool APPLedCtrl::reload(String& error)
 		_pwmResources.pins = boardPins;
 		_pwmResources.configuration = resourceConfiguration;
 	}
+	// Advertise the full useful RAW bit width: LEDC integer duty resolution
+	// plus the hardware dither bits, capped by the 16-bit output pipeline.
+	RGBWWRawRange::setBitWidth(std::min<int>(int(bankConfigs[0].timer.resolution) + Esp32HardwarePwm::DitherBits,
+										 RGBWWRawRange::MAX_BITS));
 #endif
 	for(unsigned index = 0; index < resolved.size(); ++index) {
 		if(reusable[index] >= 0) {
@@ -1242,7 +1246,7 @@ void APPLedCtrl::toggle()
 			cdebug_d(APPLEDCTRL, "APPLedCtrl::toggle: " "on");
 			if(!_lastOutput.isOn())
 				_lastOutput.r = _lastOutput.g = _lastOutput.b = _lastOutput.cw = _lastOutput.ww =
-					255; // was off before but force light
+					RGBWWRawRange::maxValue(); // was off before but force light
 
 			fadeRAW(current, _lastOutput, toggleFadeTime);
 		}
@@ -1268,20 +1272,21 @@ void APPLedCtrl::setOn(const RGBWWLed::ChannelList& channels, int direction, con
 	case ColorMode::Raw: {
 		ChannelOutput current = getCurrentOutput();
 		ChannelOutput target = current;
-		// If channels specified, only set those to last or 255, else all
+		const int rawOn = RGBWWRawRange::maxValue();
+		// If channels specified, only set those to full scale, else all
 		if (!channels.isEmpty()) {
 			for (auto ch : channels) {
 				switch (ch) {
-					case CtrlChannel::Red: target.r = 255; break;
-					case CtrlChannel::Green: target.g = 255; break;
-					case CtrlChannel::Blue: target.b = 255; break;
-					case CtrlChannel::WarmWhite: target.ww = 255; break;
-					case CtrlChannel::ColdWhite: target.cw = 255; break;
+					case CtrlChannel::Red: target.r = rawOn; break;
+					case CtrlChannel::Green: target.g = rawOn; break;
+					case CtrlChannel::Blue: target.b = rawOn; break;
+					case CtrlChannel::WarmWhite: target.ww = rawOn; break;
+					case CtrlChannel::ColdWhite: target.cw = rawOn; break;
 					default: break;
 				}
 			}
 		} else {
-			target.r = target.g = target.b = target.cw = target.ww = 255;
+			target.r = target.g = target.b = target.cw = target.ww = rawOn;
 		}
 		fadeRAW(current, target, ramp, queue, requeue, name);
 		break;

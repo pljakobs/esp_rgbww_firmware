@@ -269,7 +269,28 @@
       "properties": {
         "version": { "$ref": "value-types/$defs/string-value" },
         "queuesize": { "$ref": "value-types/$defs/non-negative-integer" },
-        "preset_light_favorites": { "type": "boolean" }
+        "preset_light_favorites": { "type": "boolean" },
+        "raw_bits": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 10,
+          "description": "Bit width of the RAW channel API range; raw values span 0..raw_max. On ESP32 this is the LEDC integer duty resolution plus 4 hardware dither bits, capped at 16."
+        },
+        "raw_max": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 1023,
+          "description": "Maximum accepted RAW channel value, (2^raw_bits)-1."
+        },
+        "pwm_resolution_bits": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 10,
+          "description": "Integer PWM duty resolution in bits at the configured frequency, excluding dither bits."
+        }
       },
       "required": ["version", "queuesize"],
       "additionalProperties": false
@@ -412,7 +433,8 @@
     },
     "event-queue-health": {
       "type": "object",
-      "required": ["available", "stalled", "pending", "has_dispatched", "probes", "dispatched", "enqueue_failures", "consecutive_failures", "stalls", "last_dispatch_ms_ago", "pending_ms"],
+      "description": "When available is false the statistics fields are omitted.",
+      "required": ["available"],
       "properties": {
         "available": { "$ref": "value-types/$defs/boolean-value" },
         "stalled": { "$ref": "value-types/$defs/boolean-value" },

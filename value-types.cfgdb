@@ -27,7 +27,8 @@
     "raw-value": {
       "type": "integer",
       "minimum": 0,
-      "maximum": 1023
+      "maximum": 65535,
+      "description": "RAW channel value. The device-specific maximum is advertised as rgbww.raw_max in the info response; values above it are clamped."
     },
     "hue-value": {
       "type": "number",
