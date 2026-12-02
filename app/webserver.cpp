@@ -93,18 +93,25 @@ bool appendEventQueueHealth(String& payload)
 
 	const auto health = EventQueueMonitor::snapshot();
 	char json[256];
-	const int length = snprintf(
-		json, sizeof(json),
-		",\"event_queue\":{\"available\":%s,\"stalled\":%s,\"pending\":%s,"
-		"\"has_dispatched\":%s,\"probes\":%lu,\"dispatched\":%lu,"
-		"\"enqueue_failures\":%lu,\"consecutive_failures\":%lu,\"stalls\":%lu,"
-		"\"last_dispatch_ms_ago\":%lu,\"pending_ms\":%lu}",
-		health.available ? "true" : "false", health.stalled ? "true" : "false",
-		health.pending ? "true" : "false", health.hasDispatched ? "true" : "false",
-		static_cast<unsigned long>(health.probes), static_cast<unsigned long>(health.dispatched),
-		static_cast<unsigned long>(health.enqueueFailures),
-		static_cast<unsigned long>(health.consecutiveFailures), static_cast<unsigned long>(health.stalls),
-		static_cast<unsigned long>(health.lastDispatchMsAgo), static_cast<unsigned long>(health.pendingMs));
+	int length;
+	if(!health.available) {
+		// Monitor compiled out or failed to start: report availability only,
+		// omitting the meaningless all-zero statistics.
+		length = snprintf(json, sizeof(json), ",\"event_queue\":{\"available\":false}");
+	} else {
+		length = snprintf(
+			json, sizeof(json),
+			",\"event_queue\":{\"available\":true,\"stalled\":%s,\"pending\":%s,"
+			"\"has_dispatched\":%s,\"probes\":%lu,\"dispatched\":%lu,"
+			"\"enqueue_failures\":%lu,\"consecutive_failures\":%lu,\"stalls\":%lu,"
+			"\"last_dispatch_ms_ago\":%lu,\"pending_ms\":%lu}",
+			health.stalled ? "true" : "false",
+			health.pending ? "true" : "false", health.hasDispatched ? "true" : "false",
+			static_cast<unsigned long>(health.probes), static_cast<unsigned long>(health.dispatched),
+			static_cast<unsigned long>(health.enqueueFailures),
+			static_cast<unsigned long>(health.consecutiveFailures), static_cast<unsigned long>(health.stalls),
+			static_cast<unsigned long>(health.lastDispatchMsAgo), static_cast<unsigned long>(health.pendingMs));
+	}
 	if(length < 0 || static_cast<size_t>(length) >= sizeof(json)) {
 		cdebug_e(APPLICATIONWEBSERVER, "onInfo: failed to format event queue health");
 		return false;
@@ -1698,6 +1705,73 @@ bool ApplicationWebserver::preflightRequest(HttpRequest& request, HttpResponse& 
     return true;
 }
 
+/*
+ * Captures every user-authored network-store setting. Values the firmware
+ * persists on its own are deliberately excluded (network.mdns is written
+ * from AppWIFI::_STAConnected, telemetry.num_reboots is a counter), so an
+ * automatic write can never look like a deliberate user save. onConfig
+ * compares this before/after an import to decide whether a POST changed
+ * network settings and the stale pre-migration backup may be dropped (see
+ * migrateLegacyHaMqttConfig in application.cpp).
+ *
+ * Note: keep this outside the source regions that
+ * tests/websocket_output_test.py extracts and compiles standalone; it
+ * depends on AppConfig, which is unavailable in that harness.
+ */
+static String networkConfigFingerprint()
+{
+	AppConfig::Network network(*app.cfg);
+	String fp;
+	fp += network.connection.getDhcp() ? '1' : '0';
+	fp += '\n';
+	fp += network.connection.getIp();
+	fp += '\n';
+	fp += network.connection.getNetmask();
+	fp += '\n';
+	fp += network.connection.getGateway();
+	fp += '\n';
+	fp += network.ap.getSsid();
+	fp += '\n';
+	fp += network.ap.getPassword();
+	fp += '\n';
+	fp += network.ap.getSecured() ? '1' : '0';
+	fp += '\n';
+	fp += network.mqtt.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.mqtt.getServer();
+	fp += '\n';
+	fp += String(network.mqtt.getPort());
+	fp += '\n';
+	fp += network.mqtt.getUsername();
+	fp += '\n';
+	fp += network.mqtt.getPassword();
+	fp += '\n';
+	fp += network.mqtt.getTopicBase();
+	fp += '\n';
+	fp += network.ntp.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.ntp.getServer();
+	fp += '\n';
+	fp += String(network.ntp.getInterval());
+	fp += '\n';
+	fp += network.rsyslog.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.rsyslog.getHost();
+	fp += '\n';
+	fp += String(network.rsyslog.getPort());
+	fp += '\n';
+	fp += network.telemetry.getStatsEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.telemetry.getLogEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.telemetry.getUrl();
+	fp += '\n';
+	fp += network.telemetry.getUser();
+	fp += '\n';
+	fp += network.telemetry.getPassword();
+	return fp;
+}
+
 void ApplicationWebserver::onConfig(HttpRequest& request, HttpResponse& response)
 {
 	cdebug_i(APPLICATIONWEBSERVER, "ApplicationWebserver::onConfig: " ANSI_COLOR_BLUE "onConfig" ANSI_COLOR_RESET);
@@ -1749,8 +1823,16 @@ void ApplicationWebserver::onConfig(HttpRequest& request, HttpResponse& response
 
 		auto bodyStream = request.getBodyStream();
 		if(bodyStream) {
+			const String oldNetworkFingerprint = networkConfigFingerprint();
 			ConfigDB::Status status = app.cfg->importFromStream(ConfigDB::Json::format, *bodyStream);
 			cdebug_i(APPLICATIONWEBSERVER, "ApplicationWebserver::onConfig: " ANSI_COLOR_BLUE "config api error " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,status.toString().c_str());
+			if(status && networkConfigFingerprint() != oldNetworkFingerprint) {
+				// The user deliberately changed network settings: drop any
+				// stale pre-migration backup so this configuration wins over
+				// the parked original on the next boot (see
+				// migrateLegacyHaMqttConfig in application.cpp).
+				fileDelete(F(configDB_PATH "/network.json.bak"));
+			}
 
 			/*********************************
              * TODO

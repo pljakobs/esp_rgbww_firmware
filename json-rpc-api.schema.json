@@ -795,7 +795,6 @@
         "filesystem",
         "connection",
         "mqtt",
-        "homeassistant",
         "event_queue"
       ],
       "properties": {
@@ -837,10 +836,6 @@
           "type": "object",
           "additionalProperties": true
         },
-        "homeassistant": {
-          "type": "object",
-          "additionalProperties": true
-        },
         "ota": {
           "type": "object",
           "additionalProperties": true
@@ -853,19 +848,9 @@
     },
     "eventQueueHealth": {
       "type": "object",
-      "description": "Probe-based liveness signal, not direct queue state; stalled after 5 seconds without dispatch or 3 consecutive enqueue failures.",
+      "description": "Probe-based liveness signal, not direct queue state; stalled after 5 seconds without dispatch or 3 consecutive enqueue failures. When available is false the statistics fields are omitted.",
       "required": [
-        "available",
-        "stalled",
-        "pending",
-        "has_dispatched",
-        "probes",
-        "dispatched",
-        "enqueue_failures",
-        "consecutive_failures",
-        "stalls",
-        "last_dispatch_ms_ago",
-        "pending_ms"
+        "available"
       ],
       "properties": {
         "available": {

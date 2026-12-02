@@ -891,9 +891,6 @@ bool Api::renderDataImpl(const String& method, bool sparse, String* out,
 			value.mqtt.setTopic(mqttEnabled ? network.mqtt.getTopicBase() : String::nullstr);
 			value.mqtt.setStatus(app.ota.isProccessing() ? F("ota in progress") :
 				(mqttEnabled ? (app.mqttclient.isRunning() ? F("running") : F("configured but not running")) : F("disabled")));
-			value.homeassistant.setEnabled(mqttEnabled && network.mqtt.homeassistant.getEnable());
-			value.homeassistant.setDiscoveryPrefix(mqttEnabled ? network.mqtt.homeassistant.getDiscoveryPrefix() : String::nullstr);
-			value.homeassistant.setNodeID(mqttEnabled ? network.mqtt.homeassistant.getNodeId() : String::nullstr);
 			if(app.ota.isProccessing()) {
 				value.ota.setStatus(F("in progress"));
 			}
