@@ -1227,6 +1227,12 @@
                 "type": "integer",
                 "default": 0
               },
+              "default_fade_ms": {
+                "type": "integer",
+                "description": "Default fade time in milliseconds that clients should apply to ordinary color/brightness changes. Explicit fade commands with a user-specified transition time ignore this value.",
+                "minimum": 0,
+                "default": 100
+              },
               "hsv": {
                 "type": "object",
                 "properties": {
