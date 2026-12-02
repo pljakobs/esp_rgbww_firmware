@@ -93,6 +93,9 @@
           "id":{
             "type":"string"
           },
+          "ts":{
+            "type":"integer"
+          },
           "name":{
             "type":"string"
           },
