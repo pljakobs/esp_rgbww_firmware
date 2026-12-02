@@ -55,12 +55,15 @@ private:
     int onMessageReceived(MqttClient& client, mqtt_message_t* message);
     void publish(const String& topic, const String& data, bool retain);
     void clearRetainedHaDiscovery();
+    void sendNextHaCleanup();
 
     String buildTopic(const String& suffix);
 
     MqttClient* mqtt = nullptr;
     bool _running = false;
     bool _haCleanupDone = false;
+    uint8_t _haCleanupIndex = 0;
+    Timer _haCleanupTimer;
     Timer _procTimer;
     String _id;
     bool _firstClock = true;

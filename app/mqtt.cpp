@@ -25,6 +25,11 @@
 #include <BufferInputStream.h>
 #include <apihandler.h>
 
+namespace {
+// Pace for clearing legacy retained HA discovery topics after connect.
+constexpr uint32_t HA_CLEANUP_INTERVAL_MS = 250;
+} // namespace
+
 AppMqttClient::AppMqttClient()
 {
 }
@@ -172,6 +177,7 @@ void AppMqttClient::stop()
 {
     _running = false;
     _procTimer.stop();
+    _haCleanupTimer.stop();
     if(!mqtt) {
         return;
     }
@@ -232,25 +238,60 @@ int AppMqttClient::onMessageReceived(MqttClient& client, mqtt_message_t* msg)
 // discovery config and state messages with the integration enabled by
 // default. Those retained messages keep stale Home Assistant entities alive
 // even after the integration was removed, so clear them once per boot.
+//
+// The deletions are staggered on a timer so the burst cannot fill the MQTT
+// send queue (which would also reject the sync subscriptions issued during
+// onConnected), and a topic only counts as done once the client accepted the
+// message. On rejection the same topic is retried on the next tick; after a
+// disconnect the whole (idempotent) sequence restarts on reconnect, since
+// QoS0 messages queued on the old connection may never have been sent.
 void AppMqttClient::clearRetainedHaDiscovery()
 {
 	if(_haCleanupDone) {
 		return;
 	}
-	_haCleanupDone = true;
+	_haCleanupIndex = 0;
+	_haCleanupTimer.initializeMs(HA_CLEANUP_INTERVAL_MS, TimerDelegate(&AppMqttClient::sendNextHaCleanup, this))
+		.start();
+}
+
+void AppMqttClient::sendNextHaCleanup()
+{
+	if(_haCleanupDone) {
+		_haCleanupTimer.stop();
+		return;
+	}
+	if(!mqtt || mqtt->getConnectionState() != TcpClientState::eTCS_Connected) {
+		// Connection gone; onConnected() re-arms the timer after reconnect.
+		_haCleanupTimer.stop();
+		return;
+	}
 
 	// Reconstruct the old topic layout: <prefix>/light/<node_id>/<object>/...
 	// The old default discovery prefix was "homeassistant" and the default
 	// node id fell back to the MQTT client id with spaces replaced.
+	static const char* const objects[] = {"1", "red", "green", "blue", "warm_white", "cool_white"};
+	constexpr uint8_t topicCount = 2 * (sizeof(objects) / sizeof(objects[0]));
+
 	String nodeId = _id;
 	nodeId.trim();
 	nodeId.replace(F(" "), F("_"));
-	const String base = F("homeassistant/light/") + nodeId + '/';
-	static const char* const objects[] = {"1", "red", "green", "blue", "warm_white", "cool_white"};
-	for(auto object : objects) {
-		// Publishing a zero-length retained payload deletes the retained message.
-		publish(base + object + F("/config"), String::empty, true);
-		publish(base + object + F("/state"), String::empty, true);
+	String topic = F("homeassistant/light/") + nodeId + '/' + objects[_haCleanupIndex / 2] +
+				   ((_haCleanupIndex % 2) ? F("/state") : F("/config"));
+
+	// Publishing a zero-length retained payload deletes the retained message.
+	// Only advance once the client accepted it; a full send queue returns
+	// false and the same topic is retried on the next tick.
+	if(mqtt->publish(topic, String::empty, MqttClient::getFlags(MQTT_QOS_AT_MOST_ONCE, MQTT_RETAIN_TRUE))) {
+		++_haCleanupIndex;
+	} else {
+		cdebug_w(APPMQTTCLIENT, "AppMqttClient::sendNextHaCleanup: " ANSI_COLOR_YELLOW "publish rejected, retrying %s" ANSI_COLOR_RESET, topic.c_str());
+	}
+
+	if(_haCleanupIndex >= topicCount) {
+		_haCleanupDone = true;
+		_haCleanupTimer.stop();
+		cdebug_i(APPMQTTCLIENT, "AppMqttClient::sendNextHaCleanup: " ANSI_COLOR_BLUE "cleared all retained HA discovery topics" ANSI_COLOR_RESET);
 	}
 }
 

@@ -728,6 +728,47 @@ void migrateWebappStore()
 	fileSetContent(rootPath, rootJson);
 	cdebug_i(APPLICATION, "migrateWebappStore: " ANSI_COLOR_BLUE "moved webapp section to its own store" ANSI_COLOR_RESET);
 }
+
+/*
+ * Firmware before the HA-MQTT removal (parked in deprecated/HA-mqtt) stored a
+ * network.mqtt.homeassistant object. ConfigDB resets a whole store to
+ * defaults on any unknown key (see migrateWebappStore above), which would
+ * wipe MQTT credentials, IP and AP settings on upgrade, so strip just that
+ * object before the database first loads.
+ */
+void migrateLegacyHaMqttConfig()
+{
+	const String networkPath = F(configDB_PATH "/network.json");
+	String content = fileGetContent(networkPath);
+	if(content.indexOf(F("\"homeassistant\"")) < 0) {
+		return;
+	}
+
+	DynamicJsonDocument doc(content.length() * 2);
+	if(doc.capacity() == 0) {
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "out of memory, leaving %s untouched" ANSI_COLOR_RESET, networkPath.c_str());
+		return;
+	}
+	if(deserializeJson(doc, content)) {
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot parse %s, leaving it to ConfigDB" ANSI_COLOR_RESET, networkPath.c_str());
+		return;
+	}
+	content = nullptr;
+
+	JsonVariant mqtt = doc[F("mqtt")];
+	if(!mqtt.is<JsonObject>() || !mqtt.as<JsonObject>().containsKey(F("homeassistant"))) {
+		return;
+	}
+	mqtt.as<JsonObject>().remove(F("homeassistant"));
+
+	String networkJson;
+	serializeJson(doc, networkJson);
+	if(fileSetContent(networkPath, networkJson) < 0) {
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "failed to rewrite %s" ANSI_COLOR_RESET, networkPath.c_str());
+		return;
+	}
+	cdebug_i(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_BLUE "removed legacy mqtt.homeassistant object from network store" ANSI_COLOR_RESET);
+}
 } // namespace
 
 void Application::init()
@@ -817,6 +858,7 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 
 	// initialize config and data
 	migrateWebappStore();
+	migrateLegacyHaMqttConfig();
 	cfg =  std::make_unique<AppConfig>(configDB_PATH);
 	data = std::make_unique<AppData>(dataDB_PATH);
 	socPins = std::make_unique<Pins>(pinsDB_PATH);
