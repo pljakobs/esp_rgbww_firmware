@@ -31,6 +31,7 @@
 #include <JSON/StreamingParser.h>
 #include <VersionListener.h>
 #include <FlashString/Stream.hpp>
+#include <configbackup.h>
 #include <fileMap.h>
 #include <apihandler.h>
 #if defined(ESP8266)
@@ -726,6 +727,10 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	(void)getFreeHeapSize(); // sample heap after fs mount + OTA check
 
 	// initialize config and data
+	// Snapshot the stores before any file-level migration or ConfigDB load, so
+	// the pre-migration state is always recoverable from lfs1. The snapshot is
+	// only committed once the firmware has proven stable (markFirmwareHealthy).
+	configBackup.beginBoot();
 	migrateWebappStore();
 	cfg =  std::make_unique<AppConfig>(configDB_PATH);
 	data = std::make_unique<AppData>(dataDB_PATH);
@@ -1132,6 +1137,11 @@ void Application::markFirmwareHealthy()
 	g.bootCount = 0;
 	g.switchCount = 0;
 	saveCrashGuard(g);
+
+	// Firmware is stable: promote this boot's pre-migration snapshot into the
+	// retained history (lfs1). Crashed boots never get here, so their snapshots
+	// stay pending and are pruned on the next boot.
+	configBackup.commitBoot();
 }
 
 void Application::reportCrashDump()
