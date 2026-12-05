@@ -40,6 +40,7 @@
 #include <Network/Http/Websocket/WebsocketResource.h>
 #include <Storage.h>
 #include <config.h>
+#include <configbackup.h>
 #if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
 extern "C" {
 #include <lwip/tcp.h>
@@ -278,6 +279,8 @@ void ApplicationWebserver::init()
 	paths.set(F("/ping"), HttpPathDelegate(&ApplicationWebserver::onPing, this));
 	paths.set(F("/hosts"), HttpPathDelegate(&ApplicationWebserver::onHosts, this));
 	paths.set(F("/data"), HttpPathDelegate(&ApplicationWebserver::onData, this));
+	paths.set(F("/config/backups"), HttpPathDelegate(&ApplicationWebserver::onConfigBackups, this));
+	paths.set(F("/config/backups/restore"), HttpPathDelegate(&ApplicationWebserver::onConfigBackupRestore, this));
 
 	// basic settings
 	paths.set(F("/on"), HttpPathDelegate(&ApplicationWebserver::onSetOn, this));
@@ -2224,6 +2227,91 @@ void ApplicationWebserver::onData(HttpRequest& request, HttpResponse& response){
 	}
 
 	return;
+}
+
+/*
+ * List the committed boot snapshots on the secondary LittleFS partition
+ * (lfs1), newest first. Each entry records the firmware and ConfigDB schema
+ * that produced it; `compatible` tells the client whether the current firmware
+ * can consume it without an explicit force.
+ */
+void ApplicationWebserver::onConfigBackups(HttpRequest& request, HttpResponse& response)
+{
+	if(!preflightRequest(request, response, {HttpMethod::GET}, 9000)) {
+		return;
+	}
+
+	std::vector<ConfigBackup::Entry> entries;
+	const bool available = configBackup.list(entries);
+
+	DynamicJsonDocument doc(3072);
+	doc[F("success")] = available;
+	if(!available) {
+		doc[F("error")] = F("backup partition unavailable");
+	}
+	doc[F("firmware")] = fw_git_version;
+	JsonArray backups = doc.createNestedArray(F("backups"));
+	for(const auto& entry : entries) {
+		JsonObject item = backups.createNestedObject();
+		item[F("id")] = entry.id;
+		item[F("firmware")] = entry.fw;
+		item[F("apiVersion")] = entry.apiVersion;
+		item[F("schemaHash")] = entry.schemaHash;
+		item[F("created")] = entry.created;
+		item[F("compatible")] = entry.compatible;
+	}
+
+	String payload;
+	serializeJson(doc, payload);
+
+	setCorsHeaders(response);
+	response.setHeader(F("accept"), F("GET, POST, OPTIONS"));
+	response.code = HTTP_STATUS_OK;
+	response.setContentType(MIME_JSON);
+	response.sendString(payload);
+}
+
+/*
+ * Queue a snapshot for restore. The copy is applied early in the next boot,
+ * before ConfigDB is opened, and a safety snapshot of the current state is
+ * taken first. By default the device restarts shortly after acknowledging.
+ */
+void ApplicationWebserver::onConfigBackupRestore(HttpRequest& request, HttpResponse& response)
+{
+	if(!preflightRequest(request, response, {HttpMethod::POST}, 5000)) {
+		return;
+	}
+
+	DynamicJsonDocument doc(512);
+	auto bodyStream = request.getBodyStream();
+	auto err = bodyStream ? deserializeJson(doc, *bodyStream) : deserializeJson(doc, request.getBody());
+	if(err) {
+		sendApiCode(response, API_CODES::API_BAD_REQUEST, F("invalid JSON body"));
+		return;
+	}
+
+	const String id = doc[F("id")].as<String>();
+	const bool force = doc[F("force")] | false;
+	const bool reboot = doc[F("reboot")] | true;
+	if(id.length() == 0) {
+		sendApiCode(response, API_CODES::API_MISSING_PARAM, F("id"));
+		return;
+	}
+
+	String error;
+	if(!configBackup.requestRestore(id, force, error)) {
+		cdebug_w(APPLICATIONWEBSERVER, "ApplicationWebserver::onConfigBackupRestore: " ANSI_COLOR_YELLOW "restore of %s refused: %s" ANSI_COLOR_RESET,
+				 id.c_str(), error.c_str());
+		sendApiCode(response, API_CODES::API_BAD_REQUEST, error);
+		return;
+	}
+
+	cdebug_i(APPLICATIONWEBSERVER, "ApplicationWebserver::onConfigBackupRestore: " ANSI_COLOR_BLUE "restore of %s queued%s" ANSI_COLOR_RESET,
+			 id.c_str(), force ? " (forced)" : "");
+	sendApiCode(response, API_CODES::API_SUCCESS, F("restore queued; configuration is restored on next boot"));
+	if(reboot) {
+		app.delayedCMD(F("restart"), 2000);
+	}
 }
 
 void ApplicationWebserver::onSetOn(HttpRequest &request, HttpResponse &response) {
