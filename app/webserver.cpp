@@ -37,6 +37,7 @@
 #include <Network/Http/Websocket/WebsocketResource.h>
 #include <Storage.h>
 #include <config.h>
+#include <configbackup.h>
 #if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
 extern "C" {
 #include <lwip/tcp.h>
@@ -93,18 +94,25 @@ bool appendEventQueueHealth(String& payload)
 
 	const auto health = EventQueueMonitor::snapshot();
 	char json[256];
-	const int length = snprintf(
-		json, sizeof(json),
-		",\"event_queue\":{\"available\":%s,\"stalled\":%s,\"pending\":%s,"
-		"\"has_dispatched\":%s,\"probes\":%lu,\"dispatched\":%lu,"
-		"\"enqueue_failures\":%lu,\"consecutive_failures\":%lu,\"stalls\":%lu,"
-		"\"last_dispatch_ms_ago\":%lu,\"pending_ms\":%lu}",
-		health.available ? "true" : "false", health.stalled ? "true" : "false",
-		health.pending ? "true" : "false", health.hasDispatched ? "true" : "false",
-		static_cast<unsigned long>(health.probes), static_cast<unsigned long>(health.dispatched),
-		static_cast<unsigned long>(health.enqueueFailures),
-		static_cast<unsigned long>(health.consecutiveFailures), static_cast<unsigned long>(health.stalls),
-		static_cast<unsigned long>(health.lastDispatchMsAgo), static_cast<unsigned long>(health.pendingMs));
+	int length;
+	if(!health.available) {
+		// Monitor compiled out or failed to start: report availability only,
+		// omitting the meaningless all-zero statistics.
+		length = snprintf(json, sizeof(json), ",\"event_queue\":{\"available\":false}");
+	} else {
+		length = snprintf(
+			json, sizeof(json),
+			",\"event_queue\":{\"available\":true,\"stalled\":%s,\"pending\":%s,"
+			"\"has_dispatched\":%s,\"probes\":%lu,\"dispatched\":%lu,"
+			"\"enqueue_failures\":%lu,\"consecutive_failures\":%lu,\"stalls\":%lu,"
+			"\"last_dispatch_ms_ago\":%lu,\"pending_ms\":%lu}",
+			health.stalled ? "true" : "false",
+			health.pending ? "true" : "false", health.hasDispatched ? "true" : "false",
+			static_cast<unsigned long>(health.probes), static_cast<unsigned long>(health.dispatched),
+			static_cast<unsigned long>(health.enqueueFailures),
+			static_cast<unsigned long>(health.consecutiveFailures), static_cast<unsigned long>(health.stalls),
+			static_cast<unsigned long>(health.lastDispatchMsAgo), static_cast<unsigned long>(health.pendingMs));
+	}
 	if(length < 0 || static_cast<size_t>(length) >= sizeof(json)) {
 		cdebug_e(APPLICATIONWEBSERVER, "onInfo: failed to format event queue health");
 		return false;
@@ -348,6 +356,8 @@ void ApplicationWebserver::init()
 	paths.set(F("/ping"), HttpPathDelegate(&ApplicationWebserver::onPing, this));
 	paths.set(F("/hosts"), HttpPathDelegate(&ApplicationWebserver::onHosts, this));
 	paths.set(F("/data"), HttpPathDelegate(&ApplicationWebserver::onData, this));
+	paths.set(F("/config/backups"), HttpPathDelegate(&ApplicationWebserver::onConfigBackups, this));
+	paths.set(F("/config/backups/restore"), HttpPathDelegate(&ApplicationWebserver::onConfigBackupRestore, this));
 
 	// basic settings
 	paths.set(F("/on"), HttpPathDelegate(&ApplicationWebserver::onSetOn, this));
@@ -1698,6 +1708,73 @@ bool ApplicationWebserver::preflightRequest(HttpRequest& request, HttpResponse& 
     return true;
 }
 
+/*
+ * Captures every user-authored network-store setting. Values the firmware
+ * persists on its own are deliberately excluded (network.mdns is written
+ * from AppWIFI::_STAConnected, telemetry.num_reboots is a counter), so an
+ * automatic write can never look like a deliberate user save. onConfig
+ * compares this before/after an import to decide whether a POST changed
+ * network settings and the stale pre-migration backup may be dropped (see
+ * migrateLegacyHaMqttConfig in application.cpp).
+ *
+ * Note: keep this outside the source regions that
+ * tests/websocket_output_test.py extracts and compiles standalone; it
+ * depends on AppConfig, which is unavailable in that harness.
+ */
+static String networkConfigFingerprint()
+{
+	AppConfig::Network network(*app.cfg);
+	String fp;
+	fp += network.connection.getDhcp() ? '1' : '0';
+	fp += '\n';
+	fp += network.connection.getIp();
+	fp += '\n';
+	fp += network.connection.getNetmask();
+	fp += '\n';
+	fp += network.connection.getGateway();
+	fp += '\n';
+	fp += network.ap.getSsid();
+	fp += '\n';
+	fp += network.ap.getPassword();
+	fp += '\n';
+	fp += network.ap.getSecured() ? '1' : '0';
+	fp += '\n';
+	fp += network.mqtt.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.mqtt.getServer();
+	fp += '\n';
+	fp += String(network.mqtt.getPort());
+	fp += '\n';
+	fp += network.mqtt.getUsername();
+	fp += '\n';
+	fp += network.mqtt.getPassword();
+	fp += '\n';
+	fp += network.mqtt.getTopicBase();
+	fp += '\n';
+	fp += network.ntp.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.ntp.getServer();
+	fp += '\n';
+	fp += String(network.ntp.getInterval());
+	fp += '\n';
+	fp += network.rsyslog.getEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.rsyslog.getHost();
+	fp += '\n';
+	fp += String(network.rsyslog.getPort());
+	fp += '\n';
+	fp += network.telemetry.getStatsEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.telemetry.getLogEnabled() ? '1' : '0';
+	fp += '\n';
+	fp += network.telemetry.getUrl();
+	fp += '\n';
+	fp += network.telemetry.getUser();
+	fp += '\n';
+	fp += network.telemetry.getPassword();
+	return fp;
+}
+
 void ApplicationWebserver::onConfig(HttpRequest& request, HttpResponse& response)
 {
 	cdebug_i(APPLICATIONWEBSERVER, "ApplicationWebserver::onConfig: " ANSI_COLOR_BLUE "onConfig" ANSI_COLOR_RESET);
@@ -1749,8 +1826,16 @@ void ApplicationWebserver::onConfig(HttpRequest& request, HttpResponse& response
 
 		auto bodyStream = request.getBodyStream();
 		if(bodyStream) {
+			const String oldNetworkFingerprint = networkConfigFingerprint();
 			ConfigDB::Status status = app.cfg->importFromStream(ConfigDB::Json::format, *bodyStream);
 			cdebug_i(APPLICATIONWEBSERVER, "ApplicationWebserver::onConfig: " ANSI_COLOR_BLUE "config api error " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,status.toString().c_str());
+			if(status && networkConfigFingerprint() != oldNetworkFingerprint) {
+				// The user deliberately changed network settings: drop any
+				// stale pre-migration backup so this configuration wins over
+				// the parked original on the next boot (see
+				// migrateLegacyHaMqttConfig in application.cpp).
+				fileDelete(F(configDB_PATH "/network.json.bak"));
+			}
 
 			/*********************************
              * TODO
@@ -2750,6 +2835,91 @@ void ApplicationWebserver::onData(HttpRequest& request, HttpResponse& response){
 	}
 
 	return;
+}
+
+/*
+ * List the committed boot snapshots on the secondary LittleFS partition
+ * (lfs1), newest first. Each entry records the firmware and ConfigDB schema
+ * that produced it; `compatible` tells the client whether the current firmware
+ * can consume it without an explicit force.
+ */
+void ApplicationWebserver::onConfigBackups(HttpRequest& request, HttpResponse& response)
+{
+	if(!preflightRequest(request, response, {HttpMethod::GET}, 9000)) {
+		return;
+	}
+
+	std::vector<ConfigBackup::Entry> entries;
+	const bool available = configBackup.list(entries);
+
+	DynamicJsonDocument doc(3072);
+	doc[F("success")] = available;
+	if(!available) {
+		doc[F("error")] = F("backup partition unavailable");
+	}
+	doc[F("firmware")] = fw_git_version;
+	JsonArray backups = doc.createNestedArray(F("backups"));
+	for(const auto& entry : entries) {
+		JsonObject item = backups.createNestedObject();
+		item[F("id")] = entry.id;
+		item[F("firmware")] = entry.fw;
+		item[F("apiVersion")] = entry.apiVersion;
+		item[F("schemaHash")] = entry.schemaHash;
+		item[F("created")] = entry.created;
+		item[F("compatible")] = entry.compatible;
+	}
+
+	String payload;
+	serializeJson(doc, payload);
+
+	setCorsHeaders(response);
+	response.setHeader(F("accept"), F("GET, POST, OPTIONS"));
+	response.code = HTTP_STATUS_OK;
+	response.setContentType(MIME_JSON);
+	response.sendString(payload);
+}
+
+/*
+ * Queue a snapshot for restore. The copy is applied early in the next boot,
+ * before ConfigDB is opened, and a safety snapshot of the current state is
+ * taken first. By default the device restarts shortly after acknowledging.
+ */
+void ApplicationWebserver::onConfigBackupRestore(HttpRequest& request, HttpResponse& response)
+{
+	if(!preflightRequest(request, response, {HttpMethod::POST}, 5000)) {
+		return;
+	}
+
+	DynamicJsonDocument doc(512);
+	auto bodyStream = request.getBodyStream();
+	auto err = bodyStream ? deserializeJson(doc, *bodyStream) : deserializeJson(doc, request.getBody());
+	if(err) {
+		sendApiCode(response, API_CODES::API_BAD_REQUEST, F("invalid JSON body"));
+		return;
+	}
+
+	const String id = doc[F("id")].as<String>();
+	const bool force = doc[F("force")] | false;
+	const bool reboot = doc[F("reboot")] | true;
+	if(id.length() == 0) {
+		sendApiCode(response, API_CODES::API_MISSING_PARAM, F("id"));
+		return;
+	}
+
+	String error;
+	if(!configBackup.requestRestore(id, force, error)) {
+		cdebug_w(APPLICATIONWEBSERVER, "ApplicationWebserver::onConfigBackupRestore: " ANSI_COLOR_YELLOW "restore of %s refused: %s" ANSI_COLOR_RESET,
+				 id.c_str(), error.c_str());
+		sendApiCode(response, API_CODES::API_BAD_REQUEST, error);
+		return;
+	}
+
+	cdebug_i(APPLICATIONWEBSERVER, "ApplicationWebserver::onConfigBackupRestore: " ANSI_COLOR_BLUE "restore of %s queued%s" ANSI_COLOR_RESET,
+			 id.c_str(), force ? " (forced)" : "");
+	sendApiCode(response, API_CODES::API_SUCCESS, F("restore queued; configuration is restored on next boot"));
+	if(reboot) {
+		app.delayedCMD(F("restart"), 2000);
+	}
 }
 
 void ApplicationWebserver::onSetOn(HttpRequest &request, HttpResponse &response) {

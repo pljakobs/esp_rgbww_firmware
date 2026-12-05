@@ -32,6 +32,7 @@
 #include <JSON/StreamingParser.h>
 #include <VersionListener.h>
 #include <FlashString/Stream.hpp>
+#include <configbackup.h>
 #include <fileMap.h>
 #include <apihandler.h>
 #include <Wire.h>
@@ -728,6 +729,106 @@ void migrateWebappStore()
 	fileSetContent(rootPath, rootJson);
 	cdebug_i(APPLICATION, "migrateWebappStore: " ANSI_COLOR_BLUE "moved webapp section to its own store" ANSI_COLOR_RESET);
 }
+
+/*
+ * Firmware before the HA-MQTT removal (parked in deprecated/HA-mqtt) stored a
+ * network.mqtt.homeassistant object. ConfigDB resets a whole store to
+ * defaults on any unknown key (see migrateWebappStore above), which would
+ * wipe MQTT credentials, IP and AP settings on upgrade, so strip just that
+ * object before the database first loads.
+ *
+ * Returns true when the network store is safe for ConfigDB to load (legacy
+ * key absent or successfully stripped). The original file is parked at
+ * network.json.bak before anything is rewritten, so on any failure
+ * (allocation, parse, serialization, rewrite) network.json is left absent
+ * and ConfigDB starts from defaults for this boot instead of destroying the
+ * stored settings. The rewrite only counts as successful - and the backup
+ * is only deleted - when the serialized length matches measureJson() and
+ * the file write reports exactly that many bytes.
+ *
+ * A backup left by a failed earlier attempt stays authoritative until the
+ * user deliberately saves network settings via /config: that save handler
+ * deletes the stale backup (see ApplicationWebserver::onConfig), making
+ * "backup absent" the signal that the current store wins. While the backup
+ * exists it is restored over whatever network.json holds, because a valid
+ * current file mid-recovery proves nothing - booting on defaults already
+ * auto-persists the store (e.g. network.mdns is written from
+ * AppWIFI::_STAConnected). Losing manual mid-recovery edits to the original
+ * settings is acceptable; losing the original settings to such an
+ * auto-write is not. The backup itself is never overwritten or deleted on
+ * any failure path, only after a verified successful rewrite.
+ */
+bool migrateLegacyHaMqttConfig()
+{
+	const String networkPath = F(configDB_PATH "/network.json");
+	const String backupPath = F(configDB_PATH "/network.json.bak");
+
+	String content = fileGetContent(networkPath);
+
+	if(fileExist(backupPath)) {
+		// Mid-recovery: discard the defaults-based (or corrupt) current
+		// store and restore the backup; a deliberate /config network save
+		// would have deleted the backup already.
+		fileDelete(networkPath);
+		if(fileRename(backupPath, networkPath) < 0) {
+			// network.json is gone, so neither a legacy key nor a corrupt
+			// file can reach ConfigDB; the intact backup is retried next
+			// boot while this boot runs on defaults.
+			cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot restore %s, retrying next boot" ANSI_COLOR_RESET, backupPath.c_str());
+			return false;
+		}
+		content = fileGetContent(networkPath);
+	}
+
+	if(content.indexOf(F("\"homeassistant\"")) < 0) {
+		return true;
+	}
+
+	// Park the original before any destructive step. From here on the
+	// legacy store is out of ConfigDB's load path, so a failed attempt can
+	// never trigger the unknown-key reset.
+	if(fileRename(networkPath, backupPath) < 0) {
+		// Filesystem refuses even a rename; a ConfigDB reset is then just
+		// as unlikely to persist, so leave the store untouched on disk.
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot park %s, filesystem not writable?" ANSI_COLOR_RESET, networkPath.c_str());
+		return false;
+	}
+
+	DynamicJsonDocument doc(content.length() * 2);
+	if(doc.capacity() == 0) {
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "out of memory, retrying next boot" ANSI_COLOR_RESET);
+		return false;
+	}
+	if(deserializeJson(doc, content)) {
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot parse %s, original kept at %s" ANSI_COLOR_RESET, networkPath.c_str(), backupPath.c_str());
+		return false;
+	}
+	content = nullptr;
+
+	JsonVariant mqtt = doc[F("mqtt")];
+	if(mqtt.is<JsonObject>()) {
+		mqtt.as<JsonObject>().remove(F("homeassistant"));
+	}
+
+	String networkJson;
+	const size_t expectedLength = measureJson(doc);
+	// Guard against String running out of memory mid-serialization: a
+	// truncated document would otherwise replace the only intact store.
+	if(serializeJson(doc, networkJson) != expectedLength || networkJson.length() != expectedLength) {
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "serialization truncated, retrying next boot" ANSI_COLOR_RESET);
+		return false;
+	}
+	if(fileSetContent(networkPath, networkJson) != int(expectedLength)) {
+		// Remove a possibly truncated write; the backup is retried next boot.
+		fileDelete(networkPath);
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "failed to rewrite %s, retrying next boot" ANSI_COLOR_RESET, networkPath.c_str());
+		return false;
+	}
+
+	fileDelete(backupPath);
+	cdebug_i(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_BLUE "removed legacy mqtt.homeassistant object from network store" ANSI_COLOR_RESET);
+	return true;
+}
 } // namespace
 
 void Application::init()
@@ -816,7 +917,14 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	(void)getFreeHeapSize(); // sample heap after fs mount + OTA check
 
 	// initialize config and data
+	// Snapshot the stores before any file-level migration or ConfigDB load, so
+	// the pre-migration state is always recoverable from lfs1. The snapshot is
+	// only committed once the firmware has proven stable (markFirmwareHealthy).
+	configBackup.beginBoot();
 	migrateWebappStore();
+	if(!migrateLegacyHaMqttConfig()) {
+		cdebug_e(APPLICATION, "Application::init: " ANSI_COLOR_RED "legacy HA config migration failed; network store parked for retry, defaults in effect this boot" ANSI_COLOR_RESET);
+	}
 	cfg =  std::make_unique<AppConfig>(configDB_PATH);
 	data = std::make_unique<AppData>(dataDB_PATH);
 	socPins = std::make_unique<Pins>(pinsDB_PATH);
@@ -1207,16 +1315,13 @@ void Application::startNetworkServices()
 		AppConfig::Network network(*cfg);
 		AppConfig::General general(*cfg);
 		cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt enabled: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, network.mqtt.getEnabled() ? "true" : "false");
-		String mqttClientId = network.mqtt.homeassistant.getNodeId();
-		if(mqttClientId.length() > 0) {
-			cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt client id: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, mqttClientId.c_str());
+		String mqttClientId;
+		if(general.getDeviceName().length() > 0) {
+			mqttClientId = general.getDeviceName();
 		} else {
-			if(general.getDeviceName().length() > 0) {
-				mqttClientId = general.getDeviceName();
-			} else {
-				mqttClientId = F("rgbww_") + String(WifiStation.getMAC());
-			}
+			mqttClientId = F("rgbww_") + String(WifiStation.getMAC());
 		}
+		cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt client id: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, mqttClientId.c_str());
 		mqttEnabled = network.mqtt.getEnabled();
 	} // close ConfigDB contexts before mqttclient.init() opens its own
 	mqttclient.init(); // initialize mqtt client with node name
@@ -1562,6 +1667,11 @@ void Application::markFirmwareHealthy()
 	g.bootCount = 0;
 	g.switchCount = 0;
 	saveCrashGuard(g);
+
+	// Firmware is stable: promote this boot's pre-migration snapshot into the
+	// retained history (lfs1). Crashed boots never get here, so their snapshots
+	// stay pending and are pruned on the next boot.
+	configBackup.commitBoot();
 }
 
 void Application::reportCrashDump()
