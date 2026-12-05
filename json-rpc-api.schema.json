@@ -678,8 +678,7 @@
         "sming",
         "filesystem",
         "connection",
-        "mqtt",
-        "homeassistant"
+        "mqtt"
       ],
       "properties": {
         "version": {
@@ -717,10 +716,6 @@
           "$ref": "#/definitions/connectionInfo"
         },
         "mqtt": {
-          "type": "object",
-          "additionalProperties": true
-        },
-        "homeassistant": {
           "type": "object",
           "additionalProperties": true
         },

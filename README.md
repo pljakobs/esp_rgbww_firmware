@@ -4,7 +4,7 @@
 
 Open-source firmware for ESP8266/ESP32-based RGBWW(CW) LED controllers, supporting up to 5 independent PWM channels (R, G, B, WW, CW). Built on the [Sming](https://github.com/SmingHub/Sming) framework.
 
-This is a fork of [Patrick Jahns' original firmware](https://github.com/patrickjahns/esp_rgbww_firmware) and [VBS's extension](https://github.com/verybadsoldier/esp_rgbww_firmware), significantly extended with multi-controller synchronisation, a rich JSON HTTP API, MQTT with Home Assistant auto-discovery, OTA updates, mDNS, rsyslog support, and a modern Vue/Quasar web application.
+This is a fork of [Patrick Jahns' original firmware](https://github.com/patrickjahns/esp_rgbww_firmware) and [VBS's extension](https://github.com/verybadsoldier/esp_rgbww_firmware), significantly extended with multi-controller synchronisation, a rich JSON HTTP API, MQTT, OTA updates, mDNS, rsyslog support, and a modern Vue/Quasar web application.
 
 ---
 
@@ -72,7 +72,7 @@ and can be overridden in the configuration.
 ### Network & Communication
 - HTTP JSON API on port 80
 - WebSocket push events (color changes, transitions, notifications)
-- MQTT publish/subscribe with optional Home Assistant auto-discovery
+- MQTT publish/subscribe for multi-controller sync and commands
 - TCP event server for state-change broadcasts
 - mDNS/Bonjour device advertisement
 - NTP time synchronization
@@ -274,9 +274,6 @@ Changes take effect immediately for most settings; settings noted below require 
 | `username` | string | `""` | Broker username |
 | `password` | string | `""` | Broker password |
 | `topic_base` | string | `"home/"` | Base topic prefix |
-| `homeassistant.enable` | boolean | true | Publish HA discovery messages |
-| `homeassistant.discovery_prefix` | string | `"homeassistant"` | HA discovery prefix |
-| `homeassistant.node_id` | string | `""` | HA node ID (defaults to device name) |
 
 ### `network.connection`
 
@@ -699,14 +696,13 @@ Where `<base>` is the configured `topic_base` (default: `home/`).
 | `sync.cmd_slave_topic` | Receive JSON-RPC commands |
 | `sync.clock_slave_topic` | Receive master clock ticks |
 
-### Home Assistant auto-discovery
+### Home Assistant
 
-When `network.mqtt.homeassistant.enable` is `true`, the firmware publishes MQTT discovery messages for:
-
-- A main `light` entity (full RGBWW control)
-- Individual channel `light` entities
-
-Discovery prefix defaults to `homeassistant`. Node ID defaults to the device name.
+Home Assistant support is provided by the dedicated custom component
+([Lightinator_HA_module](https://github.com/pljakobs/Lightinator_HA_module)),
+which uses the JSON-RPC WebSocket and HTTP REST APIs. The former native
+MQTT auto-discovery integration was incomplete and untested; it is parked in
+[deprecated/HA-mqtt](deprecated/HA-mqtt/README.md).
 
 ---
 

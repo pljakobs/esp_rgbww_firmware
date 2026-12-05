@@ -65,40 +65,12 @@
             "title": "update_request"
         },
         {
-            "$ref": "homeassistant/$defs/ha-channel-command",
-            "title": "ha_channel_command"
-        },
-        {
-            "$ref": "homeassistant/$defs/ha-command",
-            "title": "ha_command"
-        },
-        {
             "$ref": "params/$defs/ws-request",
             "title": "ws_request"
         },
         {
-            "$ref": "homeassistant/$defs/ha-state-color-temp",
-            "title": "ha_state_color_temp"
-        },
-        {
-            "$ref": "homeassistant/$defs/ha-state-hs",
-            "title": "ha_state_hs"
-        },
-        {
-            "$ref": "homeassistant/$defs/ha-channel-state",
-            "title": "ha_channel_state"
-        },
-        {
             "$ref": "params/$defs/telemetry-params",
             "title": "telemetry"
-        },
-        {
-            "$ref": "homeassistant/$defs/ha-discovery-main",
-            "title": "ha_discovery_main"
-        },
-        {
-            "$ref": "homeassistant/$defs/ha-discovery-channel",
-            "title": "ha_discovery_channel"
         },
         {
             "$ref": "params/$defs/wifi-status",
