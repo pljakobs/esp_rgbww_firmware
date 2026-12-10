@@ -108,4 +108,4 @@ jobs:
             org.opencontainers.image.version=${{ env.SMING_TAG }}
             org.opencontainers.image.revision=${{ env.SMING_COMMIT }}
             io.lightinator.firmware.revision=${{ github.sha }}
-            io.lightinator.framework.patches=sming-dispatch-instrumentation,sming-cross-core-wakeup,sming-esp32-sdk-components
+            io.lightinator.framework.patches=sming-dispatch-instrumentation,sming-cross-core-wakeup,sming-esp32-sdk-components,sming-esp32-hardware-i2c

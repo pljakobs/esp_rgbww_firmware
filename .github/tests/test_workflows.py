@@ -44,7 +44,7 @@ class WorkflowPolicyTests(unittest.TestCase):
         manifest = (ROOT / "tools/sming-patches.sh").read_text().split("MANIFEST=(", 1)[1].split(")", 1)[0]
         self.assertNotIn("pwm-worker-affinity.patch", manifest)
         for name in ("sming-dispatch-instrumentation.patch", "sming-cross-core-wakeup.patch",
-                     "sming-esp32-sdk-components.patch"):
+                     "sming-esp32-sdk-components.patch", "sming-esp32-hardware-i2c.patch"):
             self.assertIn(name, manifest)
             self.assertTrue((ROOT / "docker/patches" / name).is_file())
 
@@ -53,7 +53,8 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn("pjakobs/sming:firmware-${{ github.sha }}", build["tags"])
         self.assertIn("io.lightinator.firmware.revision=${{ github.sha }}", build["labels"])
         self.assertIn("io.lightinator.framework.patches=sming-dispatch-instrumentation,"
-                      "sming-cross-core-wakeup,sming-esp32-sdk-components",
+                      "sming-cross-core-wakeup,sming-esp32-sdk-components,"
+                      "sming-esp32-hardware-i2c",
                       build["labels"])
 
     def test_container_dispatch_preserves_exact_source_revision(self):

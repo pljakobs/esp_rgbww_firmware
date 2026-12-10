@@ -41,6 +41,7 @@ MANIFEST=(
 	"sming-cross-core-wakeup.patch:."
 	"sming-dispatch-instrumentation.patch:."
 	"sming-esp32-sdk-components.patch:."
+	"sming-esp32-hardware-i2c.patch:."
 )
 
 usage() {

@@ -1,0 +1,413 @@
+diff --git a/Sming/Arch/Esp32/Core/Wire.cpp b/Sming/Arch/Esp32/Core/Wire.cpp
+new file mode 100644
+index 00000000..9a8dc3de
+--- /dev/null
++++ b/Sming/Arch/Esp32/Core/Wire.cpp
+@@ -0,0 +1,340 @@
++/****
++ * Sming Framework Project - Open Source framework for high efficiency native ESP8266 development.
++ * Created 2015 by Skurydin Alexey
++ * http://github.com/SmingHub/Sming
++ * All files of the Sming Core are provided under the LGPL v3 license.
++ *
++ * Wire.cpp
++ *
++ * ESP32 hardware I2C master implementation using the ESP-IDF i2c_master driver.
++ *
++ ****/
++
++#include <Wire.h>
++
++#if defined(ARCH_ESP32) && defined(WIRE_USE_HARDWARE) && WIRE_USE_HARDWARE
++
++#include <algorithm>
++#include <cstring>
++#include <debug_progmem.h>
++#include <driver/gpio.h>
++#include <esp_err.h>
++
++namespace
++{
++TwoWire::Error mapI2cError(esp_err_t err)
++{
++	switch(err) {
++	case ESP_OK:
++		return TwoWire::I2C_ERR_SUCCESS;
++	case ESP_ERR_TIMEOUT:
++		return TwoWire::I2C_ERR_LINE_BUSY;
++	case ESP_ERR_INVALID_STATE:
++	case ESP_ERR_NOT_FOUND:
++		// The IDF driver reports a NACK as ESP_ERR_INVALID_STATE
++		return TwoWire::I2C_ERR_ADDR_NACK;
++	default:
++		return TwoWire::I2C_ERR_DATA_NACK;
++	}
++}
++
++} // namespace
++
++void TwoWire::hwResetBus()
++{
++	if(busHandle == nullptr) {
++		return;
++	}
++	// An aborted transaction (NACK/timeout) can leave the hardware FSM and the
++	// driver status stuck in a non-idle state. The IDF then refuses to remove a
++	// device ("Wrong I2C status, cannot delete device") and subsequent transfers
++	// may never complete, so recover before using the bus again.
++	auto err = i2c_master_bus_reset(busHandle);
++	if(err != ESP_OK) {
++		debug_e("[TWI] i2c_master_bus_reset failed: %s", esp_err_to_name(err));
++	}
++}
++
++bool TwoWire::twi_begin()
++{
++	twi_end();
++
++	i2c_master_bus_config_t config{};
++	config.i2c_port = -1; // Let the driver allocate a free controller
++	config.sda_io_num = gpio_num_t(twi_sda);
++	config.scl_io_num = gpio_num_t(twi_scl);
++	config.clk_source = I2C_CLK_SRC_DEFAULT;
++	config.glitch_ignore_cnt = 7;
++	config.flags.enable_internal_pullup = true;
++
++	auto err = i2c_new_master_bus(&config, &busHandle);
++	if(err != ESP_OK) {
++		debug_e("[TWI] i2c_new_master_bus(%u, %u) failed: %s", twi_sda, twi_scl, esp_err_to_name(err));
++		busHandle = nullptr;
++		return false;
++	}
++
++	deviceAddress = 0xff;
++	deviceSpeed = 0;
++	pendingActive = false;
++	pendingLength = 0;
++
++	return true;
++}
++
++void TwoWire::twi_end()
++{
++	pendingActive = false;
++	pendingLength = 0;
++
++	if(busHandle != nullptr) {
++		hwResetBus();
++	}
++	if(devHandle != nullptr) {
++		auto err = i2c_master_bus_rm_device(devHandle);
++		if(err != ESP_OK) {
++			// Retry once after a full FSM reset.
++			hwResetBus();
++			err = i2c_master_bus_rm_device(devHandle);
++			if(err != ESP_OK) {
++				debug_w("[TWI] i2c_master_bus_rm_device failed: %s", esp_err_to_name(err));
++			}
++		}
++		devHandle = nullptr;
++	}
++	if(busHandle != nullptr) {
++		i2c_del_master_bus(busHandle);
++		busHandle = nullptr;
++	}
++
++	deviceAddress = 0xff;
++	deviceSpeed = 0;
++}
++
++void TwoWire::twi_setClock(uint32_t freq)
++{
++	if(freq == 0) {
++		freq = 100000;
++	}
++	if(freq > 400000) {
++		debug_w("[TWI] Frequency %u exceeds hardware limit, using 400kHz", freq);
++		freq = 400000;
++	}
++	if(clockFrequency == freq) {
++		return;
++	}
++
++	clockFrequency = freq;
++
++	// Device handles hold the speed setting, so recreate on next transaction
++	if(devHandle != nullptr) {
++		auto err = i2c_master_bus_rm_device(devHandle);
++		if(err != ESP_OK) {
++			hwResetBus();
++			err = i2c_master_bus_rm_device(devHandle);
++			if(err != ESP_OK) {
++				debug_w("[TWI] i2c_master_bus_rm_device failed: %s", esp_err_to_name(err));
++			}
++		}
++		devHandle = nullptr;
++		deviceAddress = 0xff;
++		deviceSpeed = 0;
++	}
++}
++
++void TwoWire::twi_setClockStretchLimit(uint32_t limit)
++{
++	// Hardware handles clock stretching; use the value as a transaction timeout
++	timeoutMs = std::max<uint32_t>(50, limit / 1000);
++	twi_clockStretchLimit = limit;
++}
++
++TwoWire::Status TwoWire::twi_status()
++{
++	if(busHandle == nullptr) {
++		return I2C_OK;
++	}
++
++	if(gpio_get_level(gpio_num_t(twi_scl)) == 0) {
++		return I2C_SCL_HELD_LOW;
++	}
++	if(gpio_get_level(gpio_num_t(twi_sda)) == 0) {
++		return I2C_SDA_HELD_LOW;
++	}
++
++	return I2C_OK;
++}
++
++bool TwoWire::hwSetDevice(uint8_t address)
++{
++	if(busHandle == nullptr) {
++		return false;
++	}
++
++	if(devHandle != nullptr && deviceAddress == address && deviceSpeed == clockFrequency) {
++		return true;
++	}
++
++	if(devHandle != nullptr) {
++		auto err = i2c_master_bus_rm_device(devHandle);
++		if(err != ESP_OK) {
++			hwResetBus();
++			err = i2c_master_bus_rm_device(devHandle);
++			if(err != ESP_OK) {
++				debug_w("[TWI] i2c_master_bus_rm_device failed: %s", esp_err_to_name(err));
++			}
++		}
++		devHandle = nullptr;
++		deviceAddress = 0xff;
++		deviceSpeed = 0;
++	}
++
++	i2c_device_config_t config{};
++	config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
++	config.device_address = address;
++	config.scl_speed_hz = clockFrequency;
++
++	auto err = i2c_master_bus_add_device(busHandle, &config, &devHandle);
++	if(err != ESP_OK) {
++		debug_e("[TWI] Failed to add device 0x%02x: %s", address, esp_err_to_name(err));
++		devHandle = nullptr;
++		return false;
++	}
++
++	deviceAddress = address;
++	deviceSpeed = clockFrequency;
++
++	return true;
++}
++
++TwoWire::Error TwoWire::hwFlushPending()
++{
++	if(!pendingActive) {
++		return I2C_ERR_SUCCESS;
++	}
++
++	if(!hwSetDevice(pendingAddress)) {
++		pendingActive = false;
++		return I2C_ERR_LINE_BUSY;
++	}
++
++	esp_err_t err;
++	if(pendingLength == 0) {
++		err = i2c_master_probe(busHandle, pendingAddress, timeoutMs);
++	} else {
++		err = i2c_master_transmit(devHandle, pendingBuffer, pendingLength, timeoutMs);
++	}
++
++	pendingActive = false;
++	pendingLength = 0;
++
++	if(err != ESP_OK) {
++		hwResetBus();
++	}
++
++	return mapI2cError(err);
++}
++
++TwoWire::Error TwoWire::twi_writeTo(uint8_t address, const uint8_t* buf, size_t len, bool sendStop)
++{
++	if(busHandle == nullptr) {
++		return I2C_ERR_LINE_BUSY;
++	}
++
++	// Complete any deferred (sendStop == false) transaction first
++	auto err = hwFlushPending();
++	if(err != I2C_ERR_SUCCESS) {
++		return err;
++	}
++
++	if(!hwSetDevice(address)) {
++		return I2C_ERR_LINE_BUSY;
++	}
++
++	if(len == 0) {
++		if(sendStop) {
++			auto probeErr = i2c_master_probe(busHandle, address, timeoutMs);
++			if(probeErr != ESP_OK) {
++				hwResetBus();
++			}
++			return mapI2cError(probeErr);
++		}
++
++		// Defer until the next transaction so a repeated start can be used
++		pendingAddress = address;
++		pendingLength = 0;
++		pendingActive = true;
++		return I2C_ERR_SUCCESS;
++	}
++
++	if(!sendStop) {
++		// Hold the data until the next transaction; for a write-read sequence
++		// this lets the driver issue a genuine repeated start.
++		pendingAddress = address;
++		pendingLength = len;
++		memcpy(pendingBuffer, buf, len);
++		pendingActive = true;
++		return I2C_ERR_SUCCESS;
++	}
++
++	auto txErr = i2c_master_transmit(devHandle, buf, len, timeoutMs);
++	if(txErr != ESP_OK) {
++		hwResetBus();
++	}
++	return mapI2cError(txErr);
++}
++
++TwoWire::Error TwoWire::twi_readFrom(uint8_t address, uint8_t* buf, size_t len, bool sendStop)
++{
++	if(busHandle == nullptr) {
++		return I2C_ERR_LINE_BUSY;
++	}
++
++	if(len == 0) {
++		return hwFlushPending();
++	}
++
++	esp_err_t err;
++
++	if(pendingActive && pendingAddress == address) {
++		if(!hwSetDevice(address)) {
++			pendingActive = false;
++			return I2C_ERR_LINE_BUSY;
++		}
++
++		if(pendingLength == 0) {
++			err = i2c_master_receive(devHandle, buf, len, timeoutMs);
++		} else {
++			// Write register/command then repeated start for the read
++			err = i2c_master_transmit_receive(devHandle, pendingBuffer, pendingLength, buf, len, timeoutMs);
++		}
++
++		pendingActive = false;
++		pendingLength = 0;
++	} else {
++		auto pendingErr = hwFlushPending();
++		if(pendingErr != I2C_ERR_SUCCESS) {
++			return pendingErr;
++		}
++
++		if(!hwSetDevice(address)) {
++			return I2C_ERR_LINE_BUSY;
++		}
++
++		err = i2c_master_receive(devHandle, buf, len, timeoutMs);
++	}
++
++	// The hardware driver always terminates with a STOP condition.
++	// `sendStop == false` cannot be honoured for a receive operation.
++	if(!sendStop) {
++		debug_d("[TWI] Hardware I2C always sends a STOP after a read");
++	}
++
++	if(err != ESP_OK) {
++		hwResetBus();
++	}
++
++	return mapI2cError(err);
++}
++
++#endif // ARCH_ESP32 && WIRE_USE_HARDWARE
+diff --git a/Sming/Core/Wire.h b/Sming/Core/Wire.h
+index 1827461f..0a119b78 100644
+--- a/Sming/Core/Wire.h
++++ b/Sming/Core/Wire.h
+@@ -26,6 +26,10 @@
+ #include <Stream.h>
+ #include <twi_arch.h>
+ 
++#if defined(ARCH_ESP32) && defined(WIRE_USE_HARDWARE) && WIRE_USE_HARDWARE
++#include <driver/i2c_master.h>
++#endif
++
+ class TwoWire : public Stream
+ {
+ public:
+@@ -142,6 +146,7 @@ private:
+ 	uint8_t twi_scl{DEFAULT_SCL_PIN};
+ 	uint8_t twi_dcount{18};
+ 	unsigned twi_clockStretchLimit{0};
++	bool started{false};
+ 
+ 	uint8_t rxBuffer[BUFFER_LENGTH]{};
+ 	uint8_t rxBufferIndex{0};
+@@ -156,6 +161,16 @@ private:
+ 	UserRequest userRequestCallback{nullptr};
+ 	UserReceive userReceiveCallback{nullptr};
+ 
++	// Architecture-specific driver hooks
++	bool twi_begin();
++	void twi_end();
++	void twi_setClock(uint32_t freq);
++	void twi_setClockStretchLimit(uint32_t limit);
++	Status twi_status();
++	Error twi_writeTo(uint8_t address, const uint8_t* buf, size_t len, bool sendStop);
++	Error twi_readFrom(uint8_t address, uint8_t* buf, size_t len, bool sendStop);
++
++	// Bit-banged software implementation helpers
+ 	void twi_delay(uint8_t v);
+ 	bool twi_write_start();
+ 	bool twi_write_stop();
+@@ -163,8 +178,24 @@ private:
+ 	bool twi_read_bit();
+ 	bool twi_write_byte(uint8_t byte);
+ 	uint8_t twi_read_byte(bool nack);
+-	Error twi_writeTo(uint8_t address, const uint8_t* buf, size_t len, bool sendStop);
+-	Error twi_readFrom(uint8_t address, uint8_t* buf, size_t len, bool sendStop);
++
++#if defined(ARCH_ESP32) && defined(WIRE_USE_HARDWARE) && WIRE_USE_HARDWARE
++	i2c_master_bus_handle_t busHandle{nullptr};
++	i2c_master_dev_handle_t devHandle{nullptr};
++	uint8_t deviceAddress{0xff};
++	uint32_t deviceSpeed{0};
++	uint32_t clockFrequency{100000};
++	uint32_t timeoutMs{100};
++
++	uint8_t pendingAddress{0};
++	uint8_t pendingBuffer[BUFFER_LENGTH]{};
++	uint8_t pendingLength{0};
++	bool pendingActive{false};
++
++	bool hwSetDevice(uint8_t address);
++	Error hwFlushPending();
++	void hwResetBus();
++#endif
+ };
+ 
+ #if !defined(NO_GLOBAL_INSTANCES) && !defined(NO_GLOBAL_TWOWIRE)

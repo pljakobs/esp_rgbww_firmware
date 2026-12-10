@@ -24,6 +24,7 @@ The patches are applied as *uncommitted working-tree changes*:
 | `sming-dispatch-instrumentation.patch` | Sming root | `SMING_RELEASE`-gated dispatch stats/trace in `esp_tasks.h`/`tasks.cpp` |
 | `sming-cross-core-wakeup.patch` | Sming root | Functional fix: critical-section protection of the tcpip wakeup flag and reservation reset after mailbox rejection |
 | `sming-esp32-sdk-components.patch` | Sming root | Adds `esp_lcd` (+ `esp_psram` on S3) IDF components for RGB-panel display drivers |
+| `sming-esp32-hardware-i2c.patch` | Sming root | Backs `TwoWire` with the IDF `i2c_master` hardware driver, including bus reset/recovery after NACK or timeout |
 
 The ordered manifest lives in `tools/sming-patches.sh`; add new patches there
 and to the container label in `.github/workflows/build-container.yml`.
