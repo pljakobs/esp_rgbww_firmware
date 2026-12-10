@@ -1,3 +1,21 @@
+diff --git a/Sming/Arch/Esp32/Components/esp32/component.mk b/Sming/Arch/Esp32/Components/esp32/component.mk
+index 66ed206c..987d86a6 100644
+--- a/Sming/Arch/Esp32/Components/esp32/component.mk
++++ b/Sming/Arch/Esp32/Components/esp32/component.mk
+@@ -232,6 +232,13 @@ endif
+ endif
+ 
+ 	 
++# IDF v5.2 moved the new I2C master driver headers into a sub-component
++ifneq (,$(wildcard $(SDK_COMPONENTS_PATH)/driver/i2c/include))
++SDK_INCDIRS += driver/i2c/include
++else ifneq (,$(wildcard $(SDK_COMPONENTS_PATH)/esp_driver_i2c/include))
++SDK_INCDIRS += esp_driver_i2c/include
++endif
++
+ COMPONENT_INCDIRS += \
+ 	$(dir $(SDKCONFIG_H)) \
+ 	$(addprefix $(SDK_COMPONENTS_PATH)/,$(SDK_INCDIRS))
 diff --git a/Sming/Arch/Esp32/Core/Wire.cpp b/Sming/Arch/Esp32/Core/Wire.cpp
 new file mode 100644
 index 00000000..9a8dc3de
@@ -344,6 +362,251 @@ index 00000000..9a8dc3de
 +}
 +
 +#endif // ARCH_ESP32 && WIRE_USE_HARDWARE
+diff --git a/Sming/Arch/Esp32/Core/twi_arch.h b/Sming/Arch/Esp32/Core/twi_arch.h
+index 1ed2b43e..1f3f00b3 100644
+--- a/Sming/Arch/Esp32/Core/twi_arch.h
++++ b/Sming/Arch/Esp32/Core/twi_arch.h
+@@ -7,10 +7,36 @@
+ 
+ #pragma once
+ 
++#include <esp_idf_version.h>
+ #include <hal/gpio_types.h>
+ #define gpio_drive_cap_t uint32_t
+ #include <hal/gpio_ll.h>
+ 
++/*
++ * Use the ESP-IDF hardware I2C master driver when available.
++ *
++ * The software (bit-banged) implementation remains available by defining
++ * ESP32_I2C_USE_HARDWARE=0 as a global flag, either in an application
++ * component.mk:
++ *
++ *     GLOBAL_CFLAGS += -DESP32_I2C_USE_HARDWARE=0
++ *
++ * or on the command line:
++ *
++ *     make GLOBAL_CFLAGS=-DESP32_I2C_USE_HARDWARE=0
++ */
++#ifndef ESP32_I2C_USE_HARDWARE
++#define ESP32_I2C_USE_HARDWARE 1
++#endif
++
++// The bus-device model API was introduced in IDF v5.2
++#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 2, 0)
++#undef ESP32_I2C_USE_HARDWARE
++#define ESP32_I2C_USE_HARDWARE 0
++#endif
++
++#define WIRE_USE_HARDWARE ESP32_I2C_USE_HARDWARE
++
+ //Enable SDA (becomes output and since GPO is 0 for the pin, it will pull the line low)
+ #define SDA_LOW() gpio_ll_output_enable(&GPIO, gpio_num_t(twi_sda))
+ //Disable SDA (becomes input and since it has pullup it will go high)
+diff --git a/Sming/Core/Wire.cpp b/Sming/Core/Wire.cpp
+index 4e84d81d..f085124e 100644
+--- a/Sming/Core/Wire.cpp
++++ b/Sming/Core/Wire.cpp
+@@ -52,13 +52,20 @@ void TwoWire::pins(uint8_t sda, uint8_t scl)
+ 
+ 	twi_sda = sda;
+ 	twi_scl = scl;
++
++	if(started) {
++		// Pins can only be changed by re-initialising the bus
++		twi_end();
++		started = twi_begin();
++	}
+ }
+ 
+ void TwoWire::begin()
+ {
+ 	debug_d("[TWI] begin(%u, %u)", twi_sda, twi_scl);
+-	pinMode(twi_sda, INPUT_PULLUP);
+-	pinMode(twi_scl, INPUT_PULLUP);
++	if(twi_begin()) {
++		started = true;
++	}
+ 	setClock(100000);
+ 	setClockStretchLimit(230); // default value is 230 uS
+ 
+@@ -68,74 +75,23 @@ void TwoWire::begin()
+ void TwoWire::end()
+ {
+ 	debug_d("[TWI] end(%u, %u)", twi_sda, twi_scl);
+-	pinMode(twi_sda, INPUT);
+-	pinMode(twi_scl, INPUT);
++	twi_end();
++	started = false;
+ }
+ 
+ TwoWire::Status TwoWire::status()
+ {
+-	if(SCL_READ() == 0) {
+-		// SCL held low by another device, no procedure available to recover
+-		return I2C_SCL_HELD_LOW;
+-	}
+-
+-	int clockCount = 20;
+-
+-	// if SDA low, read the bits slaves have to sent to a max
+-	while(SDA_READ() == 0 && clockCount-- > 0) {
+-		twi_read_bit();
+-		if(SCL_READ() == 0) {
+-			// SCL held low beyond slave clock stretch time
+-			return I2C_SCL_HELD_LOW_AFTER_READ;
+-		}
+-	}
+-
+-	if(SDA_READ() == 0) {
+-		// SDA line held low by slave/another_master after n bits
+-		return I2C_SDA_HELD_LOW;
+-	}
+-
+-	if(!twi_write_start()) {
+-		// Line busy. SDA again held low by another device. 2nd master?
+-		return I2C_SDA_HELD_LOW_AFTER_INIT;
+-	}
+-
+-	return I2C_OK;
++	return twi_status();
+ }
+ 
+ void TwoWire::setClock(uint32_t freq)
+ {
+-	auto sys = System.getCpuFrequency();
+-	if(sys == eCF_80MHz) {
+-		if(freq <= 100000) {
+-			twi_dcount = 16; //about 100KHz
+-		} else if(freq <= 200000) {
+-			twi_dcount = 5; //about 200KHz
+-		} else if(freq <= 300000) {
+-			twi_dcount = 2; //about 300KHz
+-		} else {
+-			twi_dcount = 0; //about 400KHz
+-		}
+-	} else { // Assume eCF_160MHz
+-		if(freq <= 100000) {
+-			twi_dcount = 28; //about 100KHz
+-		} else if(freq <= 200000) {
+-			twi_dcount = 12; //about 200KHz
+-		} else if(freq <= 300000) {
+-			twi_dcount = 5; //about 300KHz
+-		} else if(freq <= 400000) {
+-			twi_dcount = 3; //about 400KHz
+-		} else if(freq <= 500000) {
+-			twi_dcount = 1; //about 500KHz
+-		} else {
+-			twi_dcount = 0; //about 600KHz
+-		}
+-	}
++	twi_setClock(freq);
+ }
+ 
+ void TwoWire::setClockStretchLimit(uint32_t limit)
+ {
+-	twi_clockStretchLimit = limit * TWI_CLOCK_STRETCH_MULTIPLIER;
++	twi_setClockStretchLimit(limit);
+ }
+ 
+ uint8_t TwoWire::requestFrom(uint8_t address, uint8_t size, bool sendStop)
+@@ -229,6 +185,87 @@ void TwoWire::flush()
+ 	txBufferLength = 0;
+ }
+ 
++#if !defined(WIRE_USE_HARDWARE) || !WIRE_USE_HARDWARE
++
++bool TwoWire::twi_begin()
++{
++	pinMode(twi_sda, INPUT_PULLUP);
++	pinMode(twi_scl, INPUT_PULLUP);
++	return true;
++}
++
++void TwoWire::twi_end()
++{
++	pinMode(twi_sda, INPUT);
++	pinMode(twi_scl, INPUT);
++}
++
++void TwoWire::twi_setClock(uint32_t freq)
++{
++	auto sys = System.getCpuFrequency();
++	if(sys == eCF_80MHz) {
++		if(freq <= 100000) {
++			twi_dcount = 16; //about 100KHz
++		} else if(freq <= 200000) {
++			twi_dcount = 5; //about 200KHz
++		} else if(freq <= 300000) {
++			twi_dcount = 2; //about 300KHz
++		} else {
++			twi_dcount = 0; //about 400KHz
++		}
++	} else { // Assume eCF_160MHz
++		if(freq <= 100000) {
++			twi_dcount = 28; //about 100KHz
++		} else if(freq <= 200000) {
++			twi_dcount = 12; //about 200KHz
++		} else if(freq <= 300000) {
++			twi_dcount = 5; //about 300KHz
++		} else if(freq <= 400000) {
++			twi_dcount = 3; //about 400KHz
++		} else if(freq <= 500000) {
++			twi_dcount = 1; //about 500KHz
++		} else {
++			twi_dcount = 0; //about 600KHz
++		}
++	}
++}
++
++void TwoWire::twi_setClockStretchLimit(uint32_t limit)
++{
++	twi_clockStretchLimit = limit * TWI_CLOCK_STRETCH_MULTIPLIER;
++}
++
++TwoWire::Status TwoWire::twi_status()
++{
++	if(SCL_READ() == 0) {
++		// SCL held low by another device, no procedure available to recover
++		return I2C_SCL_HELD_LOW;
++	}
++
++	int clockCount = 20;
++
++	// if SDA low, read the bits slaves have to sent to a max
++	while(SDA_READ() == 0 && clockCount-- > 0) {
++		twi_read_bit();
++		if(SCL_READ() == 0) {
++			// SCL held low beyond slave clock stretch time
++			return I2C_SCL_HELD_LOW_AFTER_READ;
++		}
++	}
++
++	if(SDA_READ() == 0) {
++		// SDA line held low by slave/another_master after n bits
++		return I2C_SDA_HELD_LOW;
++	}
++
++	if(!twi_write_start()) {
++		// Line busy. SDA again held low by another device. 2nd master?
++		return I2C_SDA_HELD_LOW_AFTER_INIT;
++	}
++
++	return I2C_OK;
++}
++
+ void TwoWire::twi_delay(uint8_t v)
+ {
+ #pragma GCC diagnostic push
+@@ -375,6 +412,8 @@ TwoWire::Error TwoWire::twi_readFrom(uint8_t address, uint8_t* buf, size_t len,
+ 	return I2C_ERR_SUCCESS;
+ }
+ 
++#endif // !WIRE_USE_HARDWARE
++
+ #if !defined(NO_GLOBAL_INSTANCES) && !defined(NO_GLOBAL_TWOWIRE)
+ TwoWire Wire;
+ #endif
 diff --git a/Sming/Core/Wire.h b/Sming/Core/Wire.h
 index 1827461f..0a119b78 100644
 --- a/Sming/Core/Wire.h
