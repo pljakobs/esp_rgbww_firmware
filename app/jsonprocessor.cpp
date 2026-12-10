@@ -374,12 +374,13 @@ bool JsonProcessor::runToggle(const RequestParameters& params, String& msg)
 	}
 	ChannelOutput current = light->getCurrentOutput();
 	const bool turnOn = !current.isOn();
+	const int rawOn = RGBWWRawRange::maxValue();
 	RequestChannelOutput target;
-	target.r = AbsOrRelValue(turnOn ? 255 : 0, AbsOrRelValue::Type::Raw);
-	target.g = AbsOrRelValue(turnOn ? 255 : 0, AbsOrRelValue::Type::Raw);
-	target.b = AbsOrRelValue(turnOn ? 255 : 0, AbsOrRelValue::Type::Raw);
-	target.ww = AbsOrRelValue(turnOn ? 255 : 0, AbsOrRelValue::Type::Raw);
-	target.cw = AbsOrRelValue(turnOn ? 255 : 0, AbsOrRelValue::Type::Raw);
+	target.r = AbsOrRelValue(turnOn ? rawOn : 0, AbsOrRelValue::Type::Raw);
+	target.g = AbsOrRelValue(turnOn ? rawOn : 0, AbsOrRelValue::Type::Raw);
+	target.b = AbsOrRelValue(turnOn ? rawOn : 0, AbsOrRelValue::Type::Raw);
+	target.ww = AbsOrRelValue(turnOn ? rawOn : 0, AbsOrRelValue::Type::Raw);
+	target.cw = AbsOrRelValue(turnOn ? rawOn : 0, AbsOrRelValue::Type::Raw);
 	return light->fadeRAW(target, RampTimeOrSpeed(300), params.queue, params.requeue, params.name);
 }
 
@@ -1010,16 +1011,17 @@ bool JsonProcessor::runSetOn(const RequestParameters& params, String& msg)
 		return light->fadeHSV(RequestHSVCT(target), params.ramp, params.direction, params.queue, params.requeue, params.name);
 	}
 	ChannelOutput target = light->getCurrentOutput();
+	const int rawOn = RGBWWRawRange::maxValue();
 	if(params.channels.isEmpty()) {
-		target = ChannelOutput(255, 255, 255, 255, 255);
+		target = ChannelOutput(rawOn, rawOn, rawOn, rawOn, rawOn);
 	} else {
 		for(auto channel : params.channels) {
 			switch(channel) {
-			case CtrlChannel::Red: target.r = 255; break;
-			case CtrlChannel::Green: target.g = 255; break;
-			case CtrlChannel::Blue: target.b = 255; break;
-			case CtrlChannel::WarmWhite: target.ww = 255; break;
-			case CtrlChannel::ColdWhite: target.cw = 255; break;
+			case CtrlChannel::Red: target.r = rawOn; break;
+			case CtrlChannel::Green: target.g = rawOn; break;
+			case CtrlChannel::Blue: target.b = rawOn; break;
+			case CtrlChannel::WarmWhite: target.ww = rawOn; break;
+			case CtrlChannel::ColdWhite: target.cw = rawOn; break;
 			default: break;
 			}
 		}

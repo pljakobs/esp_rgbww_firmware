@@ -874,6 +874,19 @@ bool Api::renderDataImpl(const String& method, bool sparse, String* out,
 			value.rgbww.setVersion(RGBWW_VERSION);
 			value.rgbww.setQueuesize(RGBWW_ANIMATIONQSIZE);
 			value.rgbww.setPresetLightFavorites(true);
+			// RAW API capability: raw_bits/raw_max describe the accepted RAW
+			// value range (including hardware dither bits on ESP32);
+			// pwm_resolution_bits is the LEDC integer duty resolution.
+			value.rgbww.setRawBits(RGBWWRawRange::bitWidth());
+			value.rgbww.setRawMax(RGBWWRawRange::maxValue());
+#ifdef ARCH_ESP32
+			{
+				AppConfig::Hardware hardwareCfg(*app.cfg);
+				value.rgbww.setPwmResolutionBits(hardwareCfg.pwm.timer.getResolution());
+			}
+#else
+			value.rgbww.setPwmResolutionBits(RGBWW_CALC_DEPTH);
+#endif
 			value.connection.setConnected(WifiStation.isConnected());
 			if(WifiStation.isConnected()) {
 				value.connection.setSsid(WifiStation.getSSID());

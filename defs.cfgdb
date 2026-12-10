@@ -39,31 +39,31 @@
         "ww": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 1023,
+          "maximum": 65535,
           "alias": "warmwhite"
         },
         "r": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 1023,
+          "maximum": 65535,
           "alias": "red"
         },
         "b": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 1023,
+          "maximum": 65535,
           "alias": "blue"
         },
         "cw": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 1023,
+          "maximum": 65535,
           "alias": "coldwhite"
         },
         "g": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 1023,
+          "maximum": 65535,
           "alias": "green"
         }
       }
