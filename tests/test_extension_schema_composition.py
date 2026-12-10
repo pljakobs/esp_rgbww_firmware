@@ -159,6 +159,10 @@ def test_as7341_protocol_contract() -> None:
 		"extension_spectrum_start_measurement",
 		"extension_spectrum_measurement_started",
 		"extension_spectrum_readings",
+		"extension_spectrum_flicker_start",
+		"extension_spectrum_flicker_started",
+		"extension_spectrum_flicker_stats",
+		"extension_spectrum_flicker_samples",
 	}
 	start = variants["extension_spectrum_start_measurement"]
 	assert start["required"] == ["extension_id"]
@@ -186,6 +190,36 @@ def test_as7341_protocol_contract() -> None:
 	assert data["properties"]["atime"]["maximum"] == 255
 	assert data["properties"]["astep"]["maximum"] == 65535
 	assert data["properties"]["gain"]["maximum"] == 10
+	flicker_start = variants["extension_spectrum_flicker_start"]
+	assert flicker_start["required"] == ["extension_id"]
+	assert set(flicker_start["properties"]) == {
+		"extension_id", "duration_ms", "gain", "fd_time", "flash_sigma", "flash_min_delta",
+	}
+	assert flicker_start["properties"]["duration_ms"]["maximum"] == 4000
+	assert flicker_start["properties"]["gain"]["maximum"] == 10
+	assert flicker_start["properties"]["fd_time"]["default"] == 179
+	started = variants["extension_spectrum_flicker_started"]
+	assert "sample_rate_hz" in started["required"]
+	assert started["properties"]["sample_rate_hz"]["type"] == "number"
+	assert started["properties"]["planned_samples"]["maximum"] == 8000
+	flicker_stats = variants["extension_spectrum_flicker_stats"]
+	assert set(flicker_stats["required"]) == {
+		"extension_id", "state", "error", "sample_count", "sample_period_us", "stats",
+	}
+	# A plain string (not an enum): dbgen hoists enum helper types into the root
+	# scope, where a second distinct "state" enum would collide with the
+	# spectral readings variant.
+	assert flicker_stats["properties"]["state"]["type"] == "string"
+	assert "enum" not in flicker_stats["properties"]["state"]
+	stats = flicker_stats["properties"]["stats"]
+	assert set(stats["required"]) == {
+		"min", "max", "mean", "stddev", "flash_count", "saturated", "fifo_overflow",
+	}
+	assert set(stats["properties"]) == set(stats["required"])
+	samples = variants["extension_spectrum_flicker_samples"]
+	assert set(samples["required"]) == {"extension_id", "offset", "count", "total", "samples"}
+	assert samples["properties"]["samples"]["type"] == "array"
+	assert samples["properties"]["samples"]["items"]["maximum"] == 65535
 
 
 def test_as7341_protocol_generates_configdb_types(tmp_path: Path) -> None:

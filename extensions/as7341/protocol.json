@@ -48,5 +48,90 @@
         }
       }
     }
+  },
+  {
+    "title": "extension_spectrum_flicker_start",
+    "type": "object",
+    "required": ["extension_id"],
+    "properties": {
+      "extension_id": { "type": "string" },
+      "duration_ms": { "type": "integer", "minimum": 50, "maximum": 4000, "default": 1000 },
+      "gain": { "type": "integer", "minimum": 0, "maximum": 10, "default": 6 },
+      "fd_time": { "type": "integer", "minimum": 89, "maximum": 2047, "default": 179 },
+      "flash_sigma": { "type": "integer", "minimum": 1, "maximum": 16, "default": 5 },
+      "flash_min_delta": { "type": "integer", "minimum": 0, "maximum": 65535, "default": 64 }
+    }
+  },
+  {
+    "title": "extension_spectrum_flicker_started",
+    "type": "object",
+    "required": ["extension_id", "state", "sample_period_us", "sample_rate_hz", "planned_samples"],
+    "properties": {
+      "extension_id": { "type": "string" },
+      "state": { "type": "string", "default": "capturing", "description": "idle, configuring, capturing, complete or error" },
+      "duration_ms": { "type": "integer", "minimum": 0, "maximum": 4000 },
+      "gain": { "type": "integer", "minimum": 0, "maximum": 10 },
+      "fd_time": { "type": "integer", "minimum": 0, "maximum": 2047 },
+      "sample_period_us": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+      "sample_rate_hz": { "type": "number" },
+      "planned_samples": { "type": "integer", "minimum": 0, "maximum": 8000 }
+    }
+  },
+  {
+    "title": "extension_spectrum_flicker_stats",
+    "type": "object",
+    "required": ["extension_id", "state", "error", "sample_count", "sample_period_us", "stats"],
+    "properties": {
+      "extension_id": { "type": "string" },
+      "state": { "type": "string", "default": "idle", "description": "idle, configuring, capturing, complete or error" },
+      "error": { "type": "string", "default": "" },
+      "sample_count": { "type": "integer", "minimum": 0, "maximum": 8000 },
+      "duration_ms": { "type": "integer", "minimum": 0, "maximum": 65535 },
+      "gain": { "type": "integer", "minimum": 0, "maximum": 10 },
+      "fd_time": { "type": "integer", "minimum": 0, "maximum": 2047 },
+      "flash_sigma": { "type": "integer", "minimum": 0, "maximum": 255 },
+      "flash_min_delta": { "type": "integer", "minimum": 0, "maximum": 65535 },
+      "sample_period_us": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+      "sample_rate_hz": { "type": "number" },
+      "age_ms": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+      "stats": {
+        "type": "object",
+        "required": ["min", "max", "mean", "stddev", "flash_count", "saturated", "fifo_overflow"],
+        "properties": {
+          "min": { "type": "integer", "minimum": 0, "maximum": 65535 },
+          "max": { "type": "integer", "minimum": 0, "maximum": 65535 },
+          "mean": { "type": "number" },
+          "stddev": { "type": "number" },
+          "flash_count": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+          "saturated": { "type": "boolean", "default": false },
+          "fifo_overflow": { "type": "boolean", "default": false }
+        }
+      },
+      "debug": {
+        "type": "object",
+        "description": "Register snapshot taken when a capture fails: ENABLE, FD_STATUS and FIFO_LVL at the time of the error. Absent for successful captures.",
+        "properties": {
+          "enable": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "fd_status": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "fifo_level": { "type": "integer", "minimum": 0, "maximum": 255 }
+        }
+      }
+    }
+  },
+  {
+    "title": "extension_spectrum_flicker_samples",
+    "type": "object",
+    "required": ["extension_id", "offset", "count", "total", "samples"],
+    "properties": {
+      "extension_id": { "type": "string" },
+      "offset": { "type": "integer", "minimum": 0, "maximum": 8000 },
+      "count": { "type": "integer", "minimum": 0, "maximum": 256 },
+      "total": { "type": "integer", "minimum": 0, "maximum": 8000 },
+      "samples": {
+        "type": "array",
+        "maxItems": 256,
+        "items": { "type": "integer", "minimum": 0, "maximum": 65535 }
+      }
+    }
   }
 ]

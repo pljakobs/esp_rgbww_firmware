@@ -12,6 +12,8 @@ constexpr uint8_t CFG0 = 0xa9;
 constexpr uint8_t CFG1 = 0xaa;
 constexpr uint8_t CFG6 = 0xaf;
 constexpr uint8_t ASTEP = 0xca;
+constexpr uint8_t ENABLE_SMUXEN = 0x10;
+constexpr uint8_t ENABLE_FDEN = 0x40;
 constexpr uint32_t SMUX_TIMEOUT_MS = 1000;
 
 // SMUX mappings from the Adafruit AS7341 driver (BSD license).
@@ -53,6 +55,21 @@ bool As7341Measurement::start(Settings settings, uint32_t now)
 	const uint64_t microseconds = uint64_t(settings.atime + 1) * (uint32_t(settings.astep) + 1) * 278 / 100;
 	integrationMs = uint32_t((microseconds + 999) / 1000);
 	integrationTimeout = integrationMs * 2 + 1000;
+	// A previous capture or an aborted SMUX can leave the FD/SMUX engine wedged
+	// (ENABLE keeps FDEN/SMUXEN set and a plain PON write will not clear them).
+	// Power the analog block down and back up: the PON 0 -> 1 transition performs
+	// a power-on reset that recovers the sensor. The normal bring-up below then
+	// reprograms every register.
+	uint8_t enable = 0;
+	if(!bus.read(ENABLE, &enable, 1)) {
+		fail("I2C setup failed");
+		return true;
+	}
+	if((enable & (ENABLE_FDEN | ENABLE_SMUXEN)) != 0 &&
+	   (!writeByte(ENABLE, 0) || !writeByte(ENABLE, 1))) {
+		fail("I2C setup failed");
+		return true;
+	}
 	const uint8_t astep[] = {uint8_t(settings.astep), uint8_t(settings.astep >> 8)};
 	if(!writeByte(ENABLE, 1)) {
 		fail("I2C setup failed");

@@ -96,3 +96,105 @@ combined. `atime`, `astep`, and `gain` are the sensor register settings used
 for both acquisitions. A result becomes valid only after the complete set has
 been acquired successfully. The runtime checks I2C operations and applies
 timeouts to SMUX and integration; failures are reported as invalid results.
+
+## Flicker-detection raw capture
+
+Independent of spectral measurements, the extension can run the sensor's FD
+(flicker detection) engine with `FIFO_WRITE_FD` enabled: every FD integration
+result (16-bit counts from the dedicated flicker photodiode on ADC5) is
+written to the 128-entry on-chip FIFO, which the firmware drains over I2C into
+a RAM buffer. This is intended for closed-loop optical bench tests (PWM glitch
+hunting, spread-spectrum sweep verification, dither smoothness); see
+`tests/optical/` for the host harness.
+
+A capture takes exclusive ownership of the sensor: if a spectral measurement
+is in flight, the capture is accepted and deferred until that measurement
+completes; new spectral measurements (and configuration changes) are rejected
+until the capture ends. While deferred, `flicker_results` reports `idle`.
+
+The sensor is never power-cycled between runs, so every capture starts by
+scrubbing unknown previous state. A wedged FD/SMUX engine (bench: `ENABLE`
+stayed `0x51` even after writing PON-only) ignores a plain bit-clear write, so
+the analog block is power-cycled (`ENABLE` 0 then PON; the PON 0 -> 1
+transition performs a power-on reset). `FIFO_WRITE_FD` is then cleared, the
+FIFO is flushed via `CONTROL.FIFO_CLR`, and stale `FD_STATUS` latches are
+cleared. The `ENABLE` read-back must confirm FDEN/SP_EN/SMUXEN are gone before
+the SMUX command is issued. FD timing/gain are programmed only after SMUX
+completes, and FDEN is enabled last. Every exit path (success, timeout, stall,
+I2C error, bus reconfiguration) leaves the sensor in that same scrubbed state,
+so a failed capture cannot poison the next one. The spectral measurement path
+performs the same power-cycle recovery when it finds FDEN/SMUXEN stuck, so the
+periodic front-end reading self-heals after a wedged capture.
+
+### Start a capture
+
+`POST /extensions/spectrum-1/flicker_capture` with an optional JSON body:
+
+| Field | Range | Default | Meaning |
+| --- | --- | --- | --- |
+| `duration_ms` | 50-4000 | 1000 | capture window; samples are capped at 8000 |
+| `gain` | 0-10 | 6 | `FD_GAIN` (AGAIN encoding, 0 = 0.5x ... 10 = 512x) |
+| `fd_time` | 89-2047 | 179 | FD integration steps; period = (fd_time+1) * 2.78 us |
+| `flash_sigma` | 1-16 | 5 | transient threshold in multiples of the rolling deviation |
+| `flash_min_delta` | 0-65535 | 64 | absolute floor (counts) for the transient threshold |
+
+The default `fd_time` of 179 gives a ~500 us sample period (~2 kS/s). The
+buffer is bounded at 8000 samples (16 KB); the firmware refuses to start when
+free heap would drop below a safety floor. HTTP 202 returns the EFFECTIVE
+timing, which clients must use for any spectral analysis instead of assuming
+a nominal rate:
+
+```json
+{
+  "extension_id": "spectrum-1", "state": "capturing",
+  "duration_ms": 2000, "gain": 6, "fd_time": 179,
+  "sample_period_us": 500, "sample_rate_hz": 2000.0, "planned_samples": 4000
+}
+```
+
+A busy extension returns 409; invalid settings return 400; allocation or
+startup failures return 500 with an error body.
+
+### Read results
+
+`GET /extensions/spectrum-1/flicker_results` returns the capture state
+(`idle`, `configuring`, `capturing`, `complete`, `error`), the effective
+settings/timing, and device-side statistics:
+
+```json
+{
+  "extension_id": "spectrum-1", "state": "complete", "error": "",
+  "sample_count": 4000, "duration_ms": 2000, "gain": 6, "fd_time": 179,
+  "flash_sigma": 5, "flash_min_delta": 64,
+  "sample_period_us": 500, "sample_rate_hz": 2000.0, "age_ms": 12,
+  "stats": {
+    "min": 980, "max": 1020, "mean": 1000.2, "stddev": 4.1,
+    "flash_count": 0, "saturated": false, "fifo_overflow": false
+  }
+}
+```
+
+On failure the result additionally carries a `debug` object with the ENABLE,
+FD_STATUS and FIFO_LVL register values snapshotted at the moment of the error,
+e.g. `"debug": {"enable": 17, "fd_status": 0, "fifo_level": 0}`, and the error
+string names the failing phase.
+
+`flash_count` counts runs of consecutive samples deviating more than
+`max(flash_sigma * rolling_deviation, flash_min_delta)` from a rolling mean
+(EMA, alpha = 1/16, 16-sample warm-up). `saturated` latches the FD saturation
+flag; `fifo_overflow` latches when the FIFO level reaches capacity (samples
+were lost — lower the sample rate via a larger `fd_time`).
+
+### Fetch raw samples
+
+`GET /extensions/spectrum-1/flicker_samples?offset=0&count=256` returns a
+bounded chunk of the raw buffer (at most 256 samples per request):
+
+```json
+{"extension_id": "spectrum-1", "offset": 0, "count": 256, "total": 4000,
+ "samples": [1001, 999, 1002]}
+```
+
+Iterate `offset` until `offset + count == total`. Requests during a running
+capture return 409. The buffer persists until the next capture, bus
+reconfiguration, or settings change.

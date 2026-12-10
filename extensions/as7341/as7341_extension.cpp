@@ -35,6 +35,12 @@ void As7341Extension::configureBus(bool enabled)
 {
 	busEnabled = enabled;
 	measurement.reset();
+	flickerTimer.stop();
+	flickerPending = false;
+	flickerDeferred = false;
+	flickerCompletion = nullptr;
+	// Best-effort hardware scrub if a capture was interrupted mid-flight.
+	flicker.abort();
 	ExtensionAs7341::Root settings(config);
 	present = enabled && settings.getEnabled() && measurement.detect();
 	if(enabled && settings.getEnabled()) {
@@ -50,7 +56,7 @@ As7341Extension::Settings As7341Extension::settings()
 
 bool As7341Extension::setSettings(const Settings& next)
 {
-	if(busy() || next.intervalMs < 200 || next.intervalMs > 3600000 || next.gain > 10) return false;
+	if(busy() || flickerPending || next.intervalMs < 200 || next.intervalMs > 3600000 || next.gain > 10) return false;
 	const auto previous = settings();
 	{
 		ExtensionAs7341::Root root(config);
@@ -77,7 +83,7 @@ bool As7341Extension::setSettings(const Settings& next)
 
 bool As7341Extension::start(std::function<void()> onCompletion)
 {
-	if(!present || busy()) return false;
+	if(!present || busy() || flickerPending) return false;
 	ExtensionAs7341::Root settings(config);
 	As7341Measurement::Settings requested{settings.getAtime(), settings.getAstep(), settings.getGain()};
 	completion = std::move(onCompletion);
@@ -99,5 +105,81 @@ void As7341Extension::poll()
 		auto callback = std::move(completion);
 		completion = nullptr;
 		if(callback) callback();
+		// A capture waiting for exclusive sensor ownership starts now.
+		if(flickerDeferred) launchFlicker();
 	}
+}
+
+bool As7341Extension::startFlickerCapture(const As7341FdCapture::Settings& settings,
+										  std::function<void()> onCompletion, const char** errorMsg,
+										  As7341FdCapture::SampleSink sampleSink)
+{
+	auto describe = [&](const char* message) {
+		if(errorMsg) *errorMsg = message;
+		return false;
+	};
+	if(!present) return describe("extension unavailable");
+	if(flickerPending) return describe("capture busy");
+	if(!As7341FdCapture::validate(settings)) return describe("invalid capture settings");
+	// A retained capture needs up to 16 KB for the sample buffer; refuse when
+	// that would squeeze the heap below a safety floor. A streaming capture has
+	// no retention buffer, so only the webserver headroom is required.
+	const bool streaming = static_cast<bool>(sampleSink);
+	const uint32_t bytes = streaming ? 0 : As7341FdCapture::plannedSamples(settings) * sizeof(uint16_t);
+	if(system_get_free_heap_size() < bytes + 24576) return describe("insufficient free heap");
+	flicker.reset(); // drop a previous result and any previous sink
+	flickerSettings = settings;
+	flicker.setSampleSink(std::move(sampleSink));
+	flickerCompletion = std::move(onCompletion);
+	flickerPending = true;
+	if(busy()) {
+		// Hold the sensor: let the in-flight spectral measurement finish, then
+		// start the capture from poll(). flickerPending already blocks any new
+		// spectral measurement until the capture completes.
+		flickerDeferred = true;
+		return true;
+	}
+	launchFlicker();
+	return true;
+}
+
+void As7341Extension::launchFlicker()
+{
+	flickerDeferred = false;
+	if(!flicker.start(flickerSettings, millis())) {
+		// Cannot happen (settings validated, no capture active); fail closed.
+		flickerPending = false;
+		flicker.clearSampleSink();
+		auto callback = std::move(flickerCompletion);
+		flickerCompletion = nullptr;
+		if(callback) callback();
+		return;
+	}
+	// One-shot, self-rescheduling poll. A repeating timer posts a queue event on
+	// every tick even while the previous I2C drain is still running, so a drain
+	// that takes longer than the interval piles events into the shared Sming
+	// queue (TCP/IP, LED dispatch, other timers) and eventually fills it. Using a
+	// one-shot timer keeps at most one poll outstanding.
+	flickerTimer.initializeMs(2, TimerDelegate(&As7341Extension::pollFlicker, this)).startOnce();
+}
+
+void As7341Extension::pollFlicker()
+{
+	const uint32_t before = flicker.result().sampleCount;
+	flicker.poll(millis());
+	if(flicker.active()) {
+		// Re-arm only after this drain returned. Drain promptly while samples
+		// are arriving; idle slowly (just watching SMUX/status) otherwise.
+		const bool progress = flicker.result().sampleCount != before;
+		flickerTimer.initializeMs(progress ? 2 : 10, TimerDelegate(&As7341Extension::pollFlicker, this)).startOnce();
+		return;
+	}
+	flickerTimer.stop();
+	flickerPending = false;
+	// The sink is only used during the capture; release it (and the state
+	// it captures) before handing control to the completion callback.
+	flicker.clearSampleSink();
+	auto callback = std::move(flickerCompletion);
+	flickerCompletion = nullptr;
+	if(callback) callback();
 }
