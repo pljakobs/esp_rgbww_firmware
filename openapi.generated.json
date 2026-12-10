@@ -1227,6 +1227,12 @@
                 "type": "integer",
                 "default": 0
               },
+              "default_fade_ms": {
+                "type": "integer",
+                "description": "Default fade time in milliseconds that clients should apply to ordinary color/brightness changes. Explicit fade commands with a user-specified transition time ignore this value.",
+                "minimum": 0,
+                "default": 100
+              },
               "hsv": {
                 "type": "object",
                 "properties": {
@@ -1576,6 +1582,13 @@
                       "subsampling": {
                         "type": "integer",
                         "default": 4
+                      },
+                      "gate": {
+                        "type": "integer",
+                        "default": 30,
+                        "minimum": 0,
+                        "maximum": 100,
+                        "description": "Brightness gate for the FM sweep in percent of full duty: the sweep pauses while any lit channel is below this duty percentage, because timer divider changes can glitch visibly at low brightness while the EMI energy is low anyway. 0 disables the gate."
                       }
                     }
                   },
@@ -1691,27 +1704,27 @@
               "ww": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "r": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "b": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "cw": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "g": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               }
             }
           },
@@ -2511,6 +2524,9 @@
                 "id": {
                   "type": "string"
                 },
+                "ts": {
+                  "type": "integer"
+                },
                 "name": {
                   "type": "string"
                 },
@@ -2717,27 +2733,27 @@
               "ww": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "r": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "b": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "cw": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "g": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               }
             }
           },
@@ -3198,41 +3214,43 @@
           },
           "rawPoint": {
             "type": "object",
+            "description": "RAW channel values. The device-specific maximum is advertised as rgbww.raw_max in the info response; values above it are clamped.",
             "properties": {
               "r": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "g": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "b": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "ww": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               },
               "cw": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1023
+                "maximum": 65535
               }
             },
             "additionalProperties": false
           },
           "indexedRawPoint": {
             "type": "array",
+            "description": "Indexed RAW channel values. The device-specific maximum is advertised as rgbww.raw_max in the info response; values above it are clamped.",
             "items": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 1023
+              "maximum": 65535
             },
             "maxItems": 5
           },
@@ -3836,19 +3854,9 @@
           },
           "eventQueueHealth": {
             "type": "object",
-            "description": "Probe-based liveness signal, not direct queue state; stalled after 5 seconds without dispatch or 3 consecutive enqueue failures.",
+            "description": "Probe-based liveness signal, not direct queue state; stalled after 5 seconds without dispatch or 3 consecutive enqueue failures. When available is false the statistics fields are omitted.",
             "required": [
-              "available",
-              "stalled",
-              "pending",
-              "has_dispatched",
-              "probes",
-              "dispatched",
-              "enqueue_failures",
-              "consecutive_failures",
-              "stalls",
-              "last_dispatch_ms_ago",
-              "pending_ms"
+              "available"
             ],
             "properties": {
               "available": {

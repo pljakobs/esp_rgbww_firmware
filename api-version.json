@@ -2,37 +2,37 @@
   "apiVersion": "1.0.0-inferred.1",
   "status": "inferred",
   "schemaHashAlgorithm": "sha256",
-  "schemaHash": "b3e61c6c7be4147f904027b164c6ce79034f2158d03556956e9d60c4ae89225a",
+  "schemaHash": "8b8c2bfdcdd00c5d4c53893ec23a4072219a84fb1fe4c77bd76f092af3919b02",
   "sourceSchemas": [
     {
       "database": "Definitions",
       "source": "defs.cfgdb",
       "persistent": false,
-      "sourceHash": "7e681336eab026c1c3bba6cf085051a26627398715a04f76b0d295b268865f37"
+      "sourceHash": "de9d0845bc65bdc7ce763350280150dfe54f90dbe2f58f6b587b8a2ca20a34fc"
     },
     {
       "database": "Api",
       "source": "schema/json-rpc-api.cfgdb",
       "projection": "json-rpc-api.schema.json",
       "persistent": false,
-      "sourceHash": "5938039504e2cf4de055c99afb02448fc4570e50e3022f12a67732c1dc13f150",
-      "projectionHash": "f5c5392206f23a971b3efd4883c348cc14bfbe512ebc08eb5d7a64cd980e36c9"
+      "sourceHash": "4bfaf9da42bbc803556912fe66dfb5440b7959ffa580201c97fe7ef09198b87e",
+      "projectionHash": "fdabfc3689e178c85036ef33f7fbbe0c51a20e789dbb64a8facf54f3721ed765"
     },
     {
       "database": "AppConfig",
       "source": "app-config.cfgdb",
       "projection": "schema/app-config.schema.json",
       "persistent": true,
-      "sourceHash": "36e7a5db28040566b1fe46773c277763ac1be895725bf47192e1492bdf9e6152",
-      "projectionHash": "ccf2a5b64eee93150ae6e1dcd89aa46df1c3492bbd055dc882b86a91c3a2e7f4"
+      "sourceHash": "704158fd841ace14d5ccd99b0bc6a6b554642404e3aad136230beeb18b2c31ba",
+      "projectionHash": "f64a6edde6a8433fbfc9c0e986f1cd9bb823228827b927795c7ebd97d351e835"
     },
     {
       "database": "AppData",
       "source": "app-data.cfgdb",
       "projection": "schema/app-data.schema.json",
       "persistent": true,
-      "sourceHash": "3d6ade9a56e13c033b77debf30091b869ff1196d98534e0bdc2acc8142e1ce13",
-      "projectionHash": "4ed595ed5321827bb0a3b8ba20ab0238bec1f3ebd81b4c11a40b37ea98a624ec"
+      "sourceHash": "ab207965584c4c493a58bbc0425984bda3aec4232f3ae9919bf60b242c8a2759",
+      "projectionHash": "c2b0a0c85d2a9a25cc730d20010bc5421baad357a3fc4f5454a9b1b6ebfe99b9"
     }
   ],
   "artifacts": [
