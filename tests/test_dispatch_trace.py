@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -122,11 +123,20 @@ int main()
     assert(system_os_post(USER_TASK_PRIO_1, 80, 5));
     testClock += 10;
     assert(system_os_post(USER_TASK_PRIO_1, 81, 6));
-    assert(!eventQueueFlag); // Existing rejection recovery remains intact.
+#ifdef TEST_WITHOUT_WAKEUP
+    assert(eventQueueFlag);
+#else
+    assert(!eventQueueFlag);
+#endif
     // Completing queued work after failure must not overwrite the incident.
     dispatch();
     assert(sming_dispatch_trace_take(&trace));
-    assert(trace.failed_us == failedAt && trace.failures == 2);
+    assert(trace.failed_us == failedAt);
+#ifdef TEST_WITHOUT_WAKEUP
+    assert(trace.failures == 1);
+#else
+    assert(trace.failures == 2);
+#endif
     assert(trace.queue_depth == 1 && !trace.active);
     assert(trace.current.sig == 0);
     assert(trace.count == 32 && trace.overwritten == 8);
@@ -162,15 +172,125 @@ int main()
     assert(trace.entries[0].started_us == uint64_t(UINT32_MAX) + 100);
     sming_dispatch_stats_t stats{};
     assert(sming_dispatch_stats_take(&stats));
+#ifdef TEST_WITHOUT_WAKEUP
+    assert(stats.mailbox_post_failures == 3);
+#else
     assert(stats.mailbox_post_failures == 4);
+#endif
     assert(stats.events == 44);
     assert(lockDepth == 0);
 #endif
 }
 """
 
+FUNCTIONAL_MAIN = r"""
+#include "tasks.cpp"
+#include <cassert>
+
+#ifndef DISABLE_NETWORK
+static unsigned events;
+#endif
+
+int main()
+{
+#ifndef DISABLE_NETWORK
+    os_event_t storage[64]{};
+    auto callback = +[](os_event_t*) { ++events; };
+    assert(system_os_task(callback, USER_TASK_PRIO_1, storage, 64));
+    start_sming_task_loop();
+    nextPostResult = ERR_MEM;
+    assert(system_os_post(USER_TASK_PRIO_1, 1, 0));
+    nextPostResult = ERR_OK;
+    assert(system_os_post(USER_TASK_PRIO_1, 2, 0));
+#ifdef TEST_WITHOUT_WAKEUP
+    assert(postAttempts == 1);
+#else
+    assert(postAttempts == 2);
+#endif
+    callbackMessage->fn(callbackMessage->arg);
+    assert(events == 2 && !eventQueueFlag && lockDepth == 0);
+#endif
+}
+"""
+
 
 class DispatchTraceTest(unittest.TestCase):
+    def test_patch_independence(self):
+        firmware = Path(__file__).resolve().parents[1]
+        sming = Path(os.environ.get("SMING_HOME", "/opt/sming/Sming")).resolve().parent
+        source_path = Path("Sming/Arch/Esp32/Components/esp32/src")
+        wakeup = "sming-cross-core-wakeup.patch"
+        instrumentation = "sming-dispatch-instrumentation.patch"
+        combined = None
+        for patches in ((), (wakeup,), (instrumentation,),
+                        (wakeup, instrumentation), (instrumentation, wakeup)):
+            with self.subTest(patches=patches), tempfile.TemporaryDirectory(
+                    prefix="dispatcher-patches-") as directory:
+                root = Path(directory)
+                source = root / source_path
+                source.mkdir(parents=True)
+                (source / "include").mkdir()
+                for file in ("tasks.cpp", "include/esp_tasks.h"):
+                    baseline = subprocess.run(
+                        ["git", "-C", str(sming), "show", f"HEAD:{source_path / file}"],
+                        check=True, capture_output=True,
+                    ).stdout
+                    (source / file).write_bytes(baseline)
+                subprocess.run(["git", "init", "-q", str(root)], check=True)
+                subprocess.run(["git", "-C", str(root), "add", "Sming"], check=True)
+                patch_dir = root / "patches"
+                shutil.copytree(firmware / "docker/patches", patch_dir)
+                environment = {**os.environ, "SMING_ROOT": str(root),
+                               "SMING_PATCH_DIR": str(patch_dir)}
+
+                def manage(action, *names):
+                    return subprocess.run(
+                        [str(firmware / "tools/sming-patches.sh"), action, *names],
+                        env=environment, check=True, capture_output=True, text=True,
+                    ).stdout
+
+                if patches:
+                    manage("apply", *patches)
+                    self.assertEqual(manage("apply", *patches).count("already applied"), len(patches))
+                    self.assertEqual(manage("check", *patches).count("applied:"), len(patches))
+                if len(patches) == 2:
+                    current = (source / "tasks.cpp").read_bytes()
+                    if combined is None:
+                        combined = current
+                    else:
+                        self.assertEqual(current, combined)
+                for name, content in STUBS.items():
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(content)
+                (root / "main.cpp").write_text(MAIN if instrumentation in patches else FUNCTIONAL_MAIN)
+                for defines in ([], ["-DSMING_RELEASE"], ["-DDISABLE_NETWORK"]):
+                    if wakeup not in patches:
+                        defines = [*defines, "-DTEST_WITHOUT_WAKEUP"]
+                    binary = root / "test"
+                    subprocess.run(
+                        ["g++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                         *defines, "-I", str(root), "-I", str(source),
+                         str(root / "main.cpp"), "-o", str(binary)], check=True,
+                    )
+                    subprocess.run([str(binary)], check=True)
+                # Remove in application order, not just reverse-stack order.
+                for index, patch in enumerate(patches):
+                    manage("revert", patch)
+                    self.assertIn(f"missing: {patch}", manage("check", patch))
+                    remaining = patches[index + 1:]
+                    if remaining:
+                        self.assertEqual(manage("check", *remaining).count("applied:"), len(remaining))
+                for patch in patches:
+                    manage("apply", patch)
+                    previous = (patch_dir / patch).read_bytes()
+                    manage("refresh", patch)
+                    self.assertEqual((patch_dir / patch).read_bytes(), previous)
+                    manage("revert", patch)
+                result = subprocess.run(["git", "-C", str(root), "diff", "--", "Sming"],
+                                        check=True, capture_output=True, text=True)
+                self.assertEqual(result.stdout, "")
+
     def test_dispatcher(self):
         source = Path(os.environ.get("SMING_HOME", "/opt/sming/Sming"))
         source /= "Arch/Esp32/Components/esp32/src"

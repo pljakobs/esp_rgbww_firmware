@@ -93,18 +93,25 @@ bool appendEventQueueHealth(String& payload)
 
 	const auto health = EventQueueMonitor::snapshot();
 	char json[256];
-	const int length = snprintf(
-		json, sizeof(json),
-		",\"event_queue\":{\"available\":%s,\"stalled\":%s,\"pending\":%s,"
-		"\"has_dispatched\":%s,\"probes\":%lu,\"dispatched\":%lu,"
-		"\"enqueue_failures\":%lu,\"consecutive_failures\":%lu,\"stalls\":%lu,"
-		"\"last_dispatch_ms_ago\":%lu,\"pending_ms\":%lu}",
-		health.available ? "true" : "false", health.stalled ? "true" : "false",
-		health.pending ? "true" : "false", health.hasDispatched ? "true" : "false",
-		static_cast<unsigned long>(health.probes), static_cast<unsigned long>(health.dispatched),
-		static_cast<unsigned long>(health.enqueueFailures),
-		static_cast<unsigned long>(health.consecutiveFailures), static_cast<unsigned long>(health.stalls),
-		static_cast<unsigned long>(health.lastDispatchMsAgo), static_cast<unsigned long>(health.pendingMs));
+	int length;
+	if(!health.available) {
+		// Monitor compiled out or failed to start: report availability only,
+		// omitting the meaningless all-zero statistics.
+		length = snprintf(json, sizeof(json), ",\"event_queue\":{\"available\":false}");
+	} else {
+		length = snprintf(
+			json, sizeof(json),
+			",\"event_queue\":{\"available\":true,\"stalled\":%s,\"pending\":%s,"
+			"\"has_dispatched\":%s,\"probes\":%lu,\"dispatched\":%lu,"
+			"\"enqueue_failures\":%lu,\"consecutive_failures\":%lu,\"stalls\":%lu,"
+			"\"last_dispatch_ms_ago\":%lu,\"pending_ms\":%lu}",
+			health.stalled ? "true" : "false",
+			health.pending ? "true" : "false", health.hasDispatched ? "true" : "false",
+			static_cast<unsigned long>(health.probes), static_cast<unsigned long>(health.dispatched),
+			static_cast<unsigned long>(health.enqueueFailures),
+			static_cast<unsigned long>(health.consecutiveFailures), static_cast<unsigned long>(health.stalls),
+			static_cast<unsigned long>(health.lastDispatchMsAgo), static_cast<unsigned long>(health.pendingMs));
+	}
 	if(length < 0 || static_cast<size_t>(length) >= sizeof(json)) {
 		cdebug_e(APPLICATIONWEBSERVER, "onInfo: failed to format event queue health");
 		return false;
