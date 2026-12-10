@@ -429,6 +429,7 @@ void APPLedCtrl::shutdown()
 	if(_shutdown) return;
 	_shutdown = true;
 	_running = false;
+	_reloadTimer.stop();
 #ifdef ARCH_ESP32
 	stopLightServices();
 #else
@@ -542,6 +543,11 @@ void APPLedCtrl::init()
 {
 	delete _stepSync;
 	_stepSync = new StepSync();
+	// Retry a reload that was deferred because PWM callbacks were still in
+	// flight. A short delay lets the fade worker dispatch its pending
+	// notifications instead of re-entering the (expensive) reload path in a
+	// tight self-requeue loop.
+	_reloadTimer.initializeMs(25, reloadRetryCb, this);
 	reconfigure();
 	String error;
 	if(!reload(error)) {
@@ -552,10 +558,28 @@ void APPLedCtrl::init()
 		std::weak_ptr<uint8_t> lifetime = _reloadLifetime;
 		AppConfig::Hardware::onCommit(*app.cfg, [this, lifetime](AppConfig::HardwareUpdater) {
 			if(!lifetime.expired()) {
+				_reloadRetries = 0;
 				requestReload();
 			}
 		});
 	}
+}
+
+void APPLedCtrl::reloadRetryCb(void* arg)
+{
+	static_cast<APPLedCtrl*>(arg)->requestReload();
+}
+
+bool APPLedCtrl::hasPendingPwmCallbacks() const
+{
+#ifdef ARCH_ESP32
+	for(const auto& bank : _pwmResources.banks) {
+		if(bank && bank->hasPendingCallbacks()) {
+			return true;
+		}
+	}
+#endif
+	return false;
 }
 
 String APPLedCtrl::configurationSignature() const
@@ -580,16 +604,38 @@ void APPLedCtrl::requestReload()
 			return;
 		}
 		_reloadQueued = false;
+		// While a fade or deferred notification is still in flight, retry
+		// later without doing any of the expensive ConfigDB/signature work.
+		// The previous immediate self-requeue churned the heap on every
+		// iteration and could exhaust it before the callback ever cleared.
+		if(hasPendingPwmCallbacks()) {
+			if(++_reloadRetries <= 120) {
+				_reloadTimer.startOnce();
+			} else {
+				_reloadRetries = 0;
+				cdebug_e(APPLEDCTRL, "Light reload deferred too long (PWM callbacks pending)");
+			}
+			return;
+		}
 		if(configurationSignature() == _activeConfiguration) {
 			return;
 		}
 		String error;
 		if(!reload(error)) {
 			if(error == F("PWM callbacks pending")) {
-				requestReload();
+				// Race: callbacks became pending after the cheap check above.
+				if(++_reloadRetries <= 120) {
+					_reloadTimer.startOnce();
+				} else {
+					_reloadRetries = 0;
+					cdebug_e(APPLEDCTRL, "Light reload deferred too long: %s", error.c_str());
+				}
 			} else {
 				cdebug_e(APPLEDCTRL, "Light reload rejected: %s", error.c_str());
 			}
+		} else {
+			_reloadRetries = 0;
+			_reloadTimer.stop();
 		}
 	});
 }
@@ -598,6 +644,13 @@ bool APPLedCtrl::reload(String& error)
 {
 	if(_shutdown) {
 		error = F("LED controller is shut down");
+		return false;
+	}
+	// Check this first: it is cheap, whereas signature/pin resolution below
+	// performs substantial ConfigDB work. Doing that work on every deferred
+	// retry churns the heap for no benefit.
+	if(hasPendingPwmCallbacks()) {
+		error = F("PWM callbacks pending");
 		return false;
 	}
 	HardwareInputs inputs;
@@ -611,12 +664,6 @@ bool APPLedCtrl::reload(String& error)
 		return false;
 	}
 #ifdef ARCH_ESP32
-	for(const auto& bank : _pwmResources.banks) {
-		if(bank && bank->hasPendingCallbacks()) {
-			error = F("PWM callbacks pending");
-			return false;
-		}
-	}
 	std::array<Esp32HardwarePwm::Config, 2> bankConfigs;
 	if(!makePwmBankConfigs(hardware.pwm, bankConfigs, error)) return false;
 	MemoryDataStream pwmSignature;
