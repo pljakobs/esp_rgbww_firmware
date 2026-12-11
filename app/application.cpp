@@ -32,6 +32,7 @@
 #include <JSON/StreamingParser.h>
 #include <VersionListener.h>
 #include <FlashString/Stream.hpp>
+#include <configbackup.h>
 #include <fileMap.h>
 #include <apihandler.h>
 #include <Wire.h>
@@ -916,6 +917,10 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	(void)getFreeHeapSize(); // sample heap after fs mount + OTA check
 
 	// initialize config and data
+	// Snapshot the stores before any file-level migration or ConfigDB load, so
+	// the pre-migration state is always recoverable from lfs1. The snapshot is
+	// only committed once the firmware has proven stable (markFirmwareHealthy).
+	configBackup.beginBoot();
 	migrateWebappStore();
 	if(!migrateLegacyHaMqttConfig()) {
 		cdebug_e(APPLICATION, "Application::init: " ANSI_COLOR_RED "legacy HA config migration failed; network store parked for retry, defaults in effect this boot" ANSI_COLOR_RESET);
@@ -1662,6 +1667,11 @@ void Application::markFirmwareHealthy()
 	g.bootCount = 0;
 	g.switchCount = 0;
 	saveCrashGuard(g);
+
+	// Firmware is stable: promote this boot's pre-migration snapshot into the
+	// retained history (lfs1). Crashed boots never get here, so their snapshots
+	// stay pending and are pruned on the next boot.
+	configBackup.commitBoot();
 }
 
 void Application::reportCrashDump()
