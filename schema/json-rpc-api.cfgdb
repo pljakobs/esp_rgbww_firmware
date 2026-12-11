@@ -318,7 +318,7 @@
     },
     "infoV2Result": {
       "type": "object",
-      "required": ["version", "device", "app", "sming", "filesystem", "connection", "mqtt", "homeassistant", "event_queue"],
+      "required": ["version", "device", "app", "sming", "filesystem", "connection", "mqtt", "event_queue"],
       "properties": {
         "version": { "type": "integer", "const": 2 },
         "device": { "type": "object", "additionalProperties": true },
@@ -330,7 +330,6 @@
         "rgbww": { "type": "object", "additionalProperties": true },
         "connection": { "$ref": "#/definitions/connectionInfo" },
         "mqtt": { "type": "object", "additionalProperties": true },
-        "homeassistant": { "type": "object", "additionalProperties": true },
         "ota": { "type": "object", "additionalProperties": true },
         "event_queue": { "$ref": "#/definitions/eventQueueHealth" }
       },
@@ -338,8 +337,8 @@
     },
     "eventQueueHealth": {
       "type": "object",
-      "description": "Probe-based liveness signal, not direct queue state; stalled after 5 seconds without dispatch or 3 consecutive enqueue failures.",
-      "required": ["available", "stalled", "pending", "has_dispatched", "probes", "dispatched", "enqueue_failures", "consecutive_failures", "stalls", "last_dispatch_ms_ago", "pending_ms"],
+      "description": "Probe-based liveness signal, not direct queue state; stalled after 5 seconds without dispatch or 3 consecutive enqueue failures. When available is false the statistics fields are omitted.",
+      "required": ["available"],
       "properties": {
         "available": { "type": "boolean" },
         "stalled": { "type": "boolean" },
