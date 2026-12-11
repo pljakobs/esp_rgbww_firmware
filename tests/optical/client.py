@@ -321,7 +321,7 @@ class LightinatorClient:
             raise RigError(f"websocket requires authentication but sent no challenge: {error}")
         # The firmware's challenge/response protocol hashes a single-use
         # challenge with the credential; this is not password storage.
-        digest = hashlib.sha256(f"{challenge}:{self.password}".encode()).hexdigest()  # codeql[py/weak-sensitive-data-hashing]
+        digest = hashlib.sha256(f"{challenge}:{self.password}".encode()).hexdigest()
         ws.send(json.dumps({
             "jsonrpc": "2.0",
             "id": self._next_ws_id(),
