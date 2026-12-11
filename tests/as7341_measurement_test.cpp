@@ -71,7 +71,13 @@ int main()
 	assert(sensor.result().channels[6] == 276);
 	assert(sensor.result().channels[11] == 281);
 	assert(sensor.result().completedAt == 231);
+	// A wedged FD/SMUX engine (bench state ENABLE=0x51) is recovered by the
+	// power-on reset before the normal bring-up; FDEN must be cleared and a
+	// fresh SMUX command issued.
+	bus.registers[0x80] = 0x51;
 	assert(sensor.start({}, 300));
+	assert((bus.registers[0x80] & 0x40) == 0);	  // FDEN cleared by recovery
+	assert((bus.registers[0x80] & 0x10) == 0x10); // fresh SMUX pending
 	assert(sensor.result().state == As7341Measurement::State::measuring);
 	sensor.poll(1301);
 	assert(sensor.result().state == As7341Measurement::State::error);

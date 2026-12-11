@@ -2,29 +2,29 @@
   "apiVersion": "1.0.0-inferred.1",
   "status": "inferred",
   "schemaHashAlgorithm": "sha256",
-  "schemaHash": "89088bbcac067e1b1fbabe6f3936c53b4efe5d288f3b4c617557402924daed87",
+  "schemaHash": "8b8c2bfdcdd00c5d4c53893ec23a4072219a84fb1fe4c77bd76f092af3919b02",
   "sourceSchemas": [
     {
       "database": "Definitions",
       "source": "defs.cfgdb",
       "persistent": false,
-      "sourceHash": "7e681336eab026c1c3bba6cf085051a26627398715a04f76b0d295b268865f37"
+      "sourceHash": "de9d0845bc65bdc7ce763350280150dfe54f90dbe2f58f6b587b8a2ca20a34fc"
     },
     {
       "database": "Api",
       "source": "schema/json-rpc-api.cfgdb",
       "projection": "json-rpc-api.schema.json",
       "persistent": false,
-      "sourceHash": "3d21536c3152ec6c6fa7e62a0a09b6f545ba421c8ee3f30b536eb31d8a272715",
-      "projectionHash": "20765b4c360ef5026bb60f9ddcd48a6b4a0ef785b0fca9d43ac89e8bdd15118d"
+      "sourceHash": "4bfaf9da42bbc803556912fe66dfb5440b7959ffa580201c97fe7ef09198b87e",
+      "projectionHash": "fdabfc3689e178c85036ef33f7fbbe0c51a20e789dbb64a8facf54f3721ed765"
     },
     {
       "database": "AppConfig",
       "source": "app-config.cfgdb",
       "projection": "schema/app-config.schema.json",
       "persistent": true,
-      "sourceHash": "3b76d0e9b40c56d62d3d6cf29dd5a24aff0ca57338e44316b1484b9fa8737cf2",
-      "projectionHash": "a124305ef4aeff443c4643062303d35820502c5ff079a78d1aeae66239ee4aa1"
+      "sourceHash": "704158fd841ace14d5ccd99b0bc6a6b554642404e3aad136230beeb18b2c31ba",
+      "projectionHash": "f64a6edde6a8433fbfc9c0e986f1cd9bb823228827b927795c7ebd97d351e835"
     },
     {
       "database": "AppData",
@@ -32,7 +32,7 @@
       "projection": "schema/app-data.schema.json",
       "persistent": true,
       "sourceHash": "ab207965584c4c493a58bbc0425984bda3aec4232f3ae9919bf60b242c8a2759",
-      "projectionHash": "acd3cb4f2adb1939b32b6ecdece62d059790ddea2ec6aed8fd74373ab12c9fd6"
+      "projectionHash": "c2b0a0c85d2a9a25cc730d20010bc5421baad357a3fc4f5454a9b1b6ebfe99b9"
     }
   ],
   "artifacts": [

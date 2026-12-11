@@ -309,13 +309,15 @@ bool makePwmBankConfigs(const PwmSettings& settings, std::array<Esp32HardwarePwm
 		? Esp32HardwarePwm::SpreadSpectrumMode::ON : Esp32HardwarePwm::SpreadSpectrumMode::OFF;
 	const int64_t width = settings.spreadSpectrum.getWidth();
 	const int64_t subsampling = settings.spreadSpectrum.getSubsampling();
+	const int64_t gate = settings.spreadSpectrum.getGate();
 	if(primary.spreadSpectrum.mode == Esp32HardwarePwm::SpreadSpectrumMode::ON &&
-	   (width < 0 || width >= 100 || subsampling <= 0 || subsampling > UINT16_MAX)) {
+	   (width < 0 || width >= 100 || subsampling <= 0 || subsampling > UINT16_MAX || gate < 0 || gate > 100)) {
 		error = F("Invalid PWM spread spectrum settings");
 		return false;
 	}
 	primary.spreadSpectrum.WidthPercent = settings.spreadSpectrum.getWidth();
 	primary.spreadSpectrum.Subsampling = settings.spreadSpectrum.getSubsampling();
+	primary.spreadSpectrum.GateDutyPercent = settings.spreadSpectrum.getGate();
 	secondary.spreadSpectrum = primary.spreadSpectrum;
 	primary.phaseShift.mode = settings.phaseShift.getMode() ==
 		AppConfig::ContainedHardware::ContainedPwm::PhaseShiftMode::ON
@@ -427,6 +429,7 @@ void APPLedCtrl::shutdown()
 	if(_shutdown) return;
 	_shutdown = true;
 	_running = false;
+	_reloadTimer.stop();
 #ifdef ARCH_ESP32
 	stopLightServices();
 #else
@@ -540,6 +543,11 @@ void APPLedCtrl::init()
 {
 	delete _stepSync;
 	_stepSync = new StepSync();
+	// Retry a reload that was deferred because PWM callbacks were still in
+	// flight. A short delay lets the fade worker dispatch its pending
+	// notifications instead of re-entering the (expensive) reload path in a
+	// tight self-requeue loop.
+	_reloadTimer.initializeMs(25, reloadRetryCb, this);
 	reconfigure();
 	String error;
 	if(!reload(error)) {
@@ -550,10 +558,28 @@ void APPLedCtrl::init()
 		std::weak_ptr<uint8_t> lifetime = _reloadLifetime;
 		AppConfig::Hardware::onCommit(*app.cfg, [this, lifetime](AppConfig::HardwareUpdater) {
 			if(!lifetime.expired()) {
+				_reloadRetries = 0;
 				requestReload();
 			}
 		});
 	}
+}
+
+void APPLedCtrl::reloadRetryCb(void* arg)
+{
+	static_cast<APPLedCtrl*>(arg)->requestReload();
+}
+
+bool APPLedCtrl::hasPendingPwmCallbacks() const
+{
+#ifdef ARCH_ESP32
+	for(const auto& bank : _pwmResources.banks) {
+		if(bank && bank->hasPendingCallbacks()) {
+			return true;
+		}
+	}
+#endif
+	return false;
 }
 
 String APPLedCtrl::configurationSignature() const
@@ -578,16 +604,38 @@ void APPLedCtrl::requestReload()
 			return;
 		}
 		_reloadQueued = false;
+		// While a fade or deferred notification is still in flight, retry
+		// later without doing any of the expensive ConfigDB/signature work.
+		// The previous immediate self-requeue churned the heap on every
+		// iteration and could exhaust it before the callback ever cleared.
+		if(hasPendingPwmCallbacks()) {
+			if(++_reloadRetries <= 120) {
+				_reloadTimer.startOnce();
+			} else {
+				_reloadRetries = 0;
+				cdebug_e(APPLEDCTRL, "Light reload deferred too long (PWM callbacks pending)");
+			}
+			return;
+		}
 		if(configurationSignature() == _activeConfiguration) {
 			return;
 		}
 		String error;
 		if(!reload(error)) {
 			if(error == F("PWM callbacks pending")) {
-				requestReload();
+				// Race: callbacks became pending after the cheap check above.
+				if(++_reloadRetries <= 120) {
+					_reloadTimer.startOnce();
+				} else {
+					_reloadRetries = 0;
+					cdebug_e(APPLEDCTRL, "Light reload deferred too long: %s", error.c_str());
+				}
 			} else {
 				cdebug_e(APPLEDCTRL, "Light reload rejected: %s", error.c_str());
 			}
+		} else {
+			_reloadRetries = 0;
+			_reloadTimer.stop();
 		}
 	});
 }
@@ -596,6 +644,13 @@ bool APPLedCtrl::reload(String& error)
 {
 	if(_shutdown) {
 		error = F("LED controller is shut down");
+		return false;
+	}
+	// Check this first: it is cheap, whereas signature/pin resolution below
+	// performs substantial ConfigDB work. Doing that work on every deferred
+	// retry churns the heap for no benefit.
+	if(hasPendingPwmCallbacks()) {
+		error = F("PWM callbacks pending");
 		return false;
 	}
 	HardwareInputs inputs;
@@ -609,12 +664,6 @@ bool APPLedCtrl::reload(String& error)
 		return false;
 	}
 #ifdef ARCH_ESP32
-	for(const auto& bank : _pwmResources.banks) {
-		if(bank && bank->hasPendingCallbacks()) {
-			error = F("PWM callbacks pending");
-			return false;
-		}
-	}
 	std::array<Esp32HardwarePwm::Config, 2> bankConfigs;
 	if(!makePwmBankConfigs(hardware.pwm, bankConfigs, error)) return false;
 	MemoryDataStream pwmSignature;
@@ -734,6 +783,10 @@ bool APPLedCtrl::reload(String& error)
 		_pwmResources.pins = boardPins;
 		_pwmResources.configuration = resourceConfiguration;
 	}
+	// Advertise the full useful RAW bit width: LEDC integer duty resolution
+	// plus the hardware dither bits, capped by the 16-bit output pipeline.
+	RGBWWRawRange::setBitWidth(std::min<int>(int(bankConfigs[0].timer.resolution) + Esp32HardwarePwm::DitherBits,
+										 RGBWWRawRange::MAX_BITS));
 #endif
 	for(unsigned index = 0; index < resolved.size(); ++index) {
 		if(reusable[index] >= 0) {
@@ -1242,7 +1295,7 @@ void APPLedCtrl::toggle()
 			cdebug_d(APPLEDCTRL, "APPLedCtrl::toggle: " "on");
 			if(!_lastOutput.isOn())
 				_lastOutput.r = _lastOutput.g = _lastOutput.b = _lastOutput.cw = _lastOutput.ww =
-					255; // was off before but force light
+					RGBWWRawRange::maxValue(); // was off before but force light
 
 			fadeRAW(current, _lastOutput, toggleFadeTime);
 		}
@@ -1268,20 +1321,21 @@ void APPLedCtrl::setOn(const RGBWWLed::ChannelList& channels, int direction, con
 	case ColorMode::Raw: {
 		ChannelOutput current = getCurrentOutput();
 		ChannelOutput target = current;
-		// If channels specified, only set those to last or 255, else all
+		const int rawOn = RGBWWRawRange::maxValue();
+		// If channels specified, only set those to full scale, else all
 		if (!channels.isEmpty()) {
 			for (auto ch : channels) {
 				switch (ch) {
-					case CtrlChannel::Red: target.r = 255; break;
-					case CtrlChannel::Green: target.g = 255; break;
-					case CtrlChannel::Blue: target.b = 255; break;
-					case CtrlChannel::WarmWhite: target.ww = 255; break;
-					case CtrlChannel::ColdWhite: target.cw = 255; break;
+					case CtrlChannel::Red: target.r = rawOn; break;
+					case CtrlChannel::Green: target.g = rawOn; break;
+					case CtrlChannel::Blue: target.b = rawOn; break;
+					case CtrlChannel::WarmWhite: target.ww = rawOn; break;
+					case CtrlChannel::ColdWhite: target.cw = rawOn; break;
 					default: break;
 				}
 			}
 		} else {
-			target.r = target.g = target.b = target.cw = target.ww = 255;
+			target.r = target.g = target.b = target.cw = target.ww = rawOn;
 		}
 		fadeRAW(current, target, ramp, queue, requeue, name);
 		break;

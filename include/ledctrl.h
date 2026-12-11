@@ -129,9 +129,13 @@ private:
     } _pwmResources;
 #endif
     void requestReload();
+    static void reloadRetryCb(void* arg);
+    bool hasPendingPwmCallbacks() const;
     String configurationSignature() const;
     bool _reloadQueued = false;
+    uint8_t _reloadRetries = 0;
     bool _watchingConfiguration = false;
+    SimpleTimer _reloadTimer;
     std::shared_ptr<uint8_t> _reloadLifetime = std::make_shared<uint8_t>(0);
     String _activeConfiguration;
     static PinConfig parsePinConfigString(String& pinStr);

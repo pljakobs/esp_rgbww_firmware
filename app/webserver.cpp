@@ -452,6 +452,59 @@ void ApplicationWebserver::wsDisconnected(WebsocketConnection& socket)
     cdebug_i(APPLICATIONWEBSERVER, "ApplicationWebserver::wsDisconnected: " ANSI_COLOR_BLUE "===>nr of websockets: " ANSI_COLOR_CYAN "%i" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, webSockets.size());
 }
 
+#if HAS_AS7341_EXTENSION
+static const char* fdCaptureStateName(As7341FdCapture::State state);
+
+namespace
+{
+// Per-capture state for the websocket sample stream. A binary frame carries
+// raw little-endian uint16 samples in capture order, so neither a retention
+// buffer nor JSON serialisation is needed on the device.
+struct FdWsStreamState {
+	WebsocketConnection* socket = nullptr;
+	std::weak_ptr<uint8_t> lifetime;
+	uint32_t streamed = 0;
+};
+
+void sendFdWsResult(WebsocketConnection& socket, const As7341FdCapture::Result& capture, uint32_t streamed)
+{
+	StaticJsonDocument<640> doc;
+	doc["jsonrpc"] = "2.0";
+	doc["method"] = "extensions.flicker_result";
+	JsonObject params = doc.createNestedObject("params");
+	params["extension_id"] = As7341Extension::id;
+	params["state"] = fdCaptureStateName(capture.state);
+	params["error"] = capture.error;
+	params["sample_count"] = capture.sampleCount;
+	params["streamed_count"] = streamed;
+	params["duration_ms"] = capture.settings.durationMs;
+	params["gain"] = capture.settings.gain;
+	params["fd_time"] = capture.settings.fdTime;
+	params["sample_period_us"] = capture.samplePeriodUs;
+	if(capture.samplePeriodUs > 0) {
+		params["sample_rate_hz"] = 1000000.0 / capture.samplePeriodUs;
+	}
+	JsonObject stats = params.createNestedObject("stats");
+	stats["min"] = capture.stats.minValue;
+	stats["max"] = capture.stats.maxValue;
+	stats["mean"] = capture.stats.mean;
+	stats["stddev"] = capture.stats.stddev;
+	stats["flash_count"] = capture.stats.flashCount;
+	stats["saturated"] = capture.stats.saturated;
+	stats["fifo_overflow"] = capture.stats.fifoOverflow;
+	if(capture.debug.valid) {
+		JsonObject debug = params.createNestedObject("debug");
+		debug["enable"] = capture.debug.enable;
+		debug["fd_status"] = capture.debug.fdStatus;
+		debug["fifo_level"] = capture.debug.fifoLevel;
+	}
+	String payload;
+	serializeJson(doc, payload);
+	queueWsPayload(socket, payload.c_str(), payload.length(), true);
+}
+} // namespace
+#endif
+
 void ApplicationWebserver::wsMessage(WebsocketConnection& socket, const String& message)
 {
     cdebug_i(APPLICATIONWEBSERVER, "ApplicationWebserver::wsMessage: " ANSI_COLOR_BLUE "" ANSI_COLOR_GREEN " %s" ANSI_COLOR_RESET, message.c_str());
@@ -604,6 +657,106 @@ void ApplicationWebserver::wsMessage(WebsocketConnection& socket, const String& 
 				errorCode = -32603;
 				errorMsg = F("measurement could not be started");
 			}
+		}
+	} else if(std::strcmp(method, "extensions.flicker_capture") == 0) {
+		// Streaming FD capture: the start result is sent immediately, then raw
+		// samples arrive as binary frames while the capture runs, followed by an
+		// "extensions.flicker_result" notification with stats/errors. No 16 KB
+		// retention buffer is allocated on the device.
+		// The generic JSON-RPC parameter schema does not know the capture
+		// settings, so read them from the raw request envelope (paramsJson has
+		// already been filtered through that schema).
+		As7341FdCapture::Settings settings{};
+		bool settingsValid = true;
+		StaticJsonDocument<512> doc;
+		if(!deserializeJson(doc, message)) {
+			JsonVariant params = doc[F("params")];
+			if(!params.isNull() && !params.is<JsonObject>()) {
+				settingsValid = false;
+			} else if(params.is<JsonObject>()) {
+				for(JsonPair entry : params.as<JsonObject>()) {
+					const char* key = entry.key().c_str();
+					JsonVariant value = entry.value();
+					if(strcmp(key, "duration_ms") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 65535)
+						settings.durationMs = value.as<unsigned>();
+					else if(strcmp(key, "gain") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 10)
+						settings.gain = value.as<unsigned>();
+					else if(strcmp(key, "fd_time") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 65535)
+						settings.fdTime = value.as<unsigned>();
+					else if(strcmp(key, "flash_sigma") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 255)
+						settings.flashSigma = value.as<unsigned>();
+					else if(strcmp(key, "flash_min_delta") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 65535)
+						settings.flashMinDelta = value.as<unsigned>();
+					else
+						settingsValid = false;
+				}
+			}
+		}
+		if(!hasRequestId) {
+			errorCode = -32602;
+			errorMsg = F("an integer request id is required");
+		} else if(!settingsValid || !As7341FdCapture::validate(settings)) {
+			errorCode = -32602;
+			errorMsg = F("invalid capture settings");
+		} else if(!app.as7341 || !app.as7341->available()) {
+			errorCode = -32004;
+			errorMsg = F("extension unavailable");
+		} else if(app.as7341->flickerBusy()) {
+			errorCode = -32010;
+			errorMsg = F("capture busy");
+		} else if(!wsAuth) {
+			errorCode = -32603;
+			errorMsg = F("internal error: no connection state");
+		} else if(wsAuth->activeStream) {
+			errorCode = -32011;
+			errorMsg = F("connection busy with another stream");
+		} else {
+			auto stream = std::make_shared<FdWsStreamState>();
+			stream->socket = &socket;
+			stream->lifetime = wsAuth->lifetimeToken;
+			auto sink = [stream](const uint16_t* samples, uint32_t count) {
+				if(stream->socket == nullptr || stream->lifetime.expired()) {
+					return;
+				}
+				if(!stream->socket->send(reinterpret_cast<const char*>(samples), count * sizeof(uint16_t),
+										 WS_FRAME_BINARY)) {
+					// Connection can no longer keep up. Close it so the host fails
+					// fast instead of waiting for a result that cannot be delivered.
+					stream->socket->close();
+					stream->socket = nullptr;
+					return;
+				}
+				stream->streamed += count;
+			};
+			auto completion = [stream]() {
+				if(stream->socket == nullptr || stream->lifetime.expired()) {
+					return;
+				}
+				sendFdWsResult(*stream->socket, app.as7341->flickerResult(), stream->streamed);
+				stream->socket = nullptr;
+			};
+			const char* startError = "capture could not be started";
+			if(app.as7341->startFlickerCapture(settings, std::move(completion), &startError, std::move(sink))) {
+				const uint32_t periodUs = As7341FdCapture::samplePeriodUs(settings.fdTime);
+				StaticJsonDocument<384> response;
+				response["jsonrpc"] = "2.0";
+				response["id"] = requestId;
+				JsonObject result = response.createNestedObject("result");
+				result["extension_id"] = As7341Extension::id;
+				result["state"] = "capturing";
+				result["duration_ms"] = settings.durationMs;
+				result["gain"] = settings.gain;
+				result["fd_time"] = settings.fdTime;
+				result["sample_period_us"] = periodUs;
+				result["sample_rate_hz"] = 1000000.0 / periodUs;
+				result["planned_samples"] = As7341FdCapture::plannedSamples(settings);
+				String payload;
+				serializeJson(response, payload);
+				queueWsPayload(socket, payload.c_str(), payload.length(), true);
+				return;
+			}
+			errorCode = app.as7341->flickerBusy() ? -32010 : -32603;
+			errorMsg = startError;
 		}
 #endif
 #if defined(ARCH_HOST) && !defined(SMING_RELEASE)
@@ -1112,6 +1265,22 @@ bool ApplicationWebserver::importConfigBody(HttpRequest& request, HttpResponse& 
 }
 
 #if HAS_AS7341_EXTENSION
+static const char* fdCaptureStateName(As7341FdCapture::State state)
+{
+	switch(state) {
+	case As7341FdCapture::State::configuring:
+		return "configuring";
+	case As7341FdCapture::State::capturing:
+		return "capturing";
+	case As7341FdCapture::State::complete:
+		return "complete";
+	case As7341FdCapture::State::error:
+		return "error";
+	default:
+		return "idle";
+	}
+}
+
 bool ApplicationWebserver::renderAs7341(String& payload, bool notification)
 {
 	if(!app.as7341) return false;
@@ -1157,15 +1326,19 @@ void ApplicationWebserver::onAs7341(HttpRequest& request, HttpResponse& response
 	const bool start = request.uri.Path == base + F("/start_measurement");
 	const bool readings = request.uri.Path == base + F("/readings");
 	const bool config = request.uri.Path == base + F("/config");
+	const bool fdStart = request.uri.Path == base + F("/flicker_capture");
+	const bool fdResults = request.uri.Path == base + F("/flicker_results");
+	const bool fdSamples = request.uri.Path == base + F("/flicker_samples");
 	if(!preflightRequest(request, response, config ? std::initializer_list<HttpMethod>{HttpMethod::GET, HttpMethod::POST}
-												: start ? std::initializer_list<HttpMethod>{HttpMethod::POST}
+												: (start || fdStart) ? std::initializer_list<HttpMethod>{HttpMethod::POST}
 												 : std::initializer_list<HttpMethod>{HttpMethod::GET})) return;
 	auto reply = [&](HttpStatus status, const String& body) {
 		response.code = status;
 		response.setContentType(MIME_JSON);
 		response.sendString(body);
 	};
-	if((!start && !readings && !config) || !app.as7341 || (!config && !app.as7341->available())) {
+	if((!start && !readings && !config && !fdStart && !fdResults && !fdSamples) || !app.as7341 ||
+	   (!config && !app.as7341->available())) {
 		reply(HTTP_STATUS_NOT_FOUND, F("{\"error\":\"extension unavailable\"}"));
 		return;
 	}
@@ -1229,6 +1402,148 @@ void ApplicationWebserver::onAs7341(HttpRequest& request, HttpResponse& response
 			return;
 		}
 		reply(HTTP_STATUS_ACCEPTED, F("{\"extension_id\":\"spectrum-1\",\"valid\":false}"));
+		return;
+	}
+	if(fdStart) {
+		As7341FdCapture::Settings settings{};
+		StaticJsonDocument<256> doc;
+		auto body = request.getBodyStream();
+		const String rawBody = body ? String() : request.getBody();
+		auto status = body ? deserializeJson(doc, *body) : deserializeJson(doc, rawBody);
+		// An empty body starts a capture with the default settings.
+		const bool empty = !body && rawBody.length() == 0;
+		if(!empty && (status || !doc.is<JsonObject>())) {
+			reply(HTTP_STATUS_BAD_REQUEST, F("{\"error\":\"expected a settings object\"}"));
+			return;
+		}
+		if(!empty) {
+			for(JsonPair entry : doc.as<JsonObject>()) {
+				const char* key = entry.key().c_str();
+				JsonVariant value = entry.value();
+				if(strcmp(key, "duration_ms") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 65535)
+					settings.durationMs = value.as<unsigned>();
+				else if(strcmp(key, "gain") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 10)
+					settings.gain = value.as<unsigned>();
+				else if(strcmp(key, "fd_time") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 65535)
+					settings.fdTime = value.as<unsigned>();
+				else if(strcmp(key, "flash_sigma") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 255)
+					settings.flashSigma = value.as<unsigned>();
+				else if(strcmp(key, "flash_min_delta") == 0 && value.is<unsigned>() && value.as<unsigned>() <= 65535)
+					settings.flashMinDelta = value.as<unsigned>();
+				else {
+					reply(HTTP_STATUS_BAD_REQUEST, F("{\"error\":\"unknown or invalid capture setting\"}"));
+					return;
+				}
+			}
+		}
+		if(!As7341FdCapture::validate(settings)) {
+			reply(HTTP_STATUS_BAD_REQUEST, F("{\"error\":\"capture settings out of range\"}"));
+			return;
+		}
+		const char* errorMsg = "capture could not be started";
+		if(!app.as7341->startFlickerCapture(settings, {}, &errorMsg)) {
+			// A spectral measurement no longer blocks the start (the capture is
+			// deferred until it finishes); only another capture reports busy.
+			const bool busy = app.as7341->flickerBusy();
+			StaticJsonDocument<128> error;
+			error["error"] = errorMsg;
+			String payload;
+			serializeJson(error, payload);
+			reply(busy ? HTTP_STATUS_CONFLICT : HTTP_STATUS_INTERNAL_SERVER_ERROR, payload);
+			return;
+		}
+		const uint32_t periodUs = As7341FdCapture::samplePeriodUs(settings.fdTime);
+		StaticJsonDocument<256> result;
+		result["extension_id"] = As7341Extension::id;
+		result["state"] = F("capturing");
+		result["duration_ms"] = settings.durationMs;
+		result["gain"] = settings.gain;
+		result["fd_time"] = settings.fdTime;
+		result["sample_period_us"] = periodUs;
+		result["sample_rate_hz"] = 1000000.0 / periodUs;
+		result["planned_samples"] = As7341FdCapture::plannedSamples(settings);
+		String payload;
+		serializeJson(result, payload);
+		reply(HTTP_STATUS_ACCEPTED, payload);
+		return;
+	}
+	if(fdResults) {
+		const auto& capture = app.as7341->flickerResult();
+		StaticJsonDocument<512> result;
+		result["extension_id"] = As7341Extension::id;
+		result["state"] = fdCaptureStateName(capture.state);
+		result["error"] = capture.error;
+		result["sample_count"] = capture.sampleCount;
+		result["duration_ms"] = capture.settings.durationMs;
+		result["gain"] = capture.settings.gain;
+		result["fd_time"] = capture.settings.fdTime;
+		result["flash_sigma"] = capture.settings.flashSigma;
+		result["flash_min_delta"] = capture.settings.flashMinDelta;
+		result["sample_period_us"] = capture.samplePeriodUs;
+		if(capture.samplePeriodUs > 0) {
+			result["sample_rate_hz"] = 1000000.0 / capture.samplePeriodUs;
+		}
+		const bool complete = capture.state == As7341FdCapture::State::complete;
+		result["age_ms"] = complete ? millis() - capture.completedAt : 0;
+		JsonObject stats = result.createNestedObject("stats");
+		stats["min"] = capture.stats.minValue;
+		stats["max"] = capture.stats.maxValue;
+		stats["mean"] = capture.stats.mean;
+		stats["stddev"] = capture.stats.stddev;
+		stats["flash_count"] = capture.stats.flashCount;
+		stats["saturated"] = capture.stats.saturated;
+		stats["fifo_overflow"] = capture.stats.fifoOverflow;
+		if(capture.debug.valid) {
+			// Register snapshot taken when the capture failed (see fd_capture.h).
+			JsonObject debug = result.createNestedObject("debug");
+			debug["enable"] = capture.debug.enable;
+			debug["fd_status"] = capture.debug.fdStatus;
+			debug["fifo_level"] = capture.debug.fifoLevel;
+		}
+		String payload;
+		serializeJson(result, payload);
+		reply(HTTP_STATUS_OK, payload);
+		return;
+	}
+	if(fdSamples) {
+		if(app.as7341->flickerBusy()) {
+			reply(HTTP_STATUS_CONFLICT, F("{\"error\":\"capture busy\"}"));
+			return;
+		}
+		const auto& capture = app.as7341->flickerResult();
+		const uint16_t* samples = app.as7341->flickerSamples();
+		if(samples == nullptr) {
+			reply(HTTP_STATUS_CONFLICT, F("{\"error\":\"capture samples were streamed and are not retained\"}"));
+			return;
+		}
+		const uint32_t total = capture.sampleCount;
+		uint32_t offset = request.getQueryParameter(F("offset")).toInt();
+		int countParam = request.getQueryParameter(F("count")).toInt();
+		// Chunked raw readout: the payload stays bounded (<= 256 samples per request).
+		uint32_t count = (countParam <= 0 || countParam > 256) ? 256 : uint32_t(countParam);
+		if(offset > total) {
+			offset = total;
+		}
+		if(count > total - offset) {
+			count = total - offset;
+		}
+		String payload;
+		payload.reserve(96 + count * 6);
+		payload += F("{\"extension_id\":\"spectrum-1\",\"offset\":");
+		payload += offset;
+		payload += F(",\"count\":");
+		payload += count;
+		payload += F(",\"total\":");
+		payload += total;
+		payload += F(",\"samples\":[");
+		for(uint32_t i = 0; i < count; ++i) {
+			if(i > 0) {
+				payload += ',';
+			}
+			payload += samples[offset + i];
+		}
+		payload += F("]}");
+		reply(HTTP_STATUS_OK, payload);
 		return;
 	}
 	String payload;
