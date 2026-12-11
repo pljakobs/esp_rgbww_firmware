@@ -108,6 +108,14 @@ SWEEP_MAX_DEPTH_ABOVE_GATE = 0.03    # 3 %
 SWEEP_DUTY_BELOW_GATE = 10
 SWEEP_DUTY_ABOVE_GATE = 50
 
+# (b2) ON/OFF sweep comparison: spread spectrum must not add *visible* flicker
+# when it is enabled. These duties span both sides of the gate but stay above
+# the dim-noise floor (2 % is too dark for a reliable spectral depth).
+SWEEP_ONOFF_DUTIES = [10, 25, 50, 80]
+# Enabling the sweep may raise the 20-120 Hz modulation depth by at most this
+# much versus the same duty with the sweep OFF.
+SWEEP_ONOFF_MAX_ADDED_DEPTH = 0.005  # 0.5 %
+
 # (c) Dither smoothness: slow 0 -> 5 % fade.
 DITHER_FADE_TARGET_PERCENT = 5
 DITHER_FADE_S = 8.0

@@ -105,6 +105,74 @@ def test_spread_spectrum_gate(client, exposure, dark_baseline, rig_report):
         )
 
 
+def test_spread_spectrum_on_vs_off(client, exposure, dark_baseline, rig_report):
+    """(b2) Enabling the sweep must not add visible flicker.
+
+    The sweep is an EMI measure, so it must stay optically invisible: an A/B
+    capture of the same duty with the sweep OFF and ON may not change the
+    20-120 Hz modulation depth by more than a small floor. This also proves
+    the gate keeps the sweep quiet below its duty threshold.
+    """
+    original = client.get_spread_spectrum()
+    gate = int(original.get("gate", 30))
+    low, high = config.SWEEP_BAND_HZ
+    try:
+        depths: dict[tuple[str, int], float] = {}
+        failures = []
+        for mode in ("OFF", "ON"):
+            if client.get_spread_spectrum().get("mode") != mode:
+                client.set_spread_spectrum(mode=mode)
+            for duty in config.SWEEP_ONOFF_DUTIES:
+                capture = _settled_capture(client, duty, exposure)
+                spectrum = analysis.subtract_baseline(
+                    analysis.amplitude_spectrum(capture.samples, capture.sample_rate_hz),
+                    dark_baseline.spectrum,
+                )
+                freq, amp = analysis.band_peak(
+                    spectrum, low, high, dark_baseline.untrusted_bins
+                )
+                depth = analysis.modulation_depth(amp, spectrum.dc - dark_baseline.mean)
+                depths[(mode, duty)] = depth
+                # Enabled, the sweep must still stay below the gate's bound:
+                # strict below the threshold, looser above it.
+                limit = (
+                    config.SWEEP_MAX_DEPTH_BELOW_GATE
+                    if duty < gate
+                    else config.SWEEP_MAX_DEPTH_ABOVE_GATE
+                )
+                ok = depth <= limit
+                rig_report.record_pass(
+                    f"sweep {mode} @ {duty}% duty",
+                    f"peak {freq:.1f} Hz depth",
+                    f"{depth * 100:.3f}%",
+                    f"<= {limit * 100:.1f}%",
+                    ok,
+                )
+                if capture.stats["saturated"]:
+                    rig_report.warn(f"sweep {mode} @ {duty}% duty", "sensor saturated")
+                if not ok:
+                    failures.append((mode, duty, freq, depth))
+
+        for duty in config.SWEEP_ONOFF_DUTIES:
+            added = depths[("ON", duty)] - depths[("OFF", duty)]
+            ok = added <= config.SWEEP_ONOFF_MAX_ADDED_DEPTH
+            rig_report.record_pass(
+                f"sweep ON/OFF delta @ {duty}% duty",
+                "added depth (ON - OFF)",
+                f"{added * 100:+.3f}%",
+                f"<= +{config.SWEEP_ONOFF_MAX_ADDED_DEPTH * 100:.1f}%",
+                ok,
+            )
+            if not ok:
+                failures.append(("delta", duty, added))
+        assert not failures, f"spread-spectrum ON/OFF check failed: {failures}"
+    finally:
+        client.light_off()
+        client.set_spread_spectrum(
+            mode=original.get("mode"), gate=original.get("gate")
+        )
+
+
 def test_dither_smoothness(client, exposure, dark_baseline, rig_report):
     """(c) Slow 0 -> 5% fade: monotonic envelope, no step discontinuities."""
     client.set_brightness(0, transition_ms=0)
