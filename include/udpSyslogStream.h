@@ -478,7 +478,11 @@ private:
 
     // Pre-network Huffman ring buffer — heap-allocated before begin(),
     // freed after drainPreNetBuffer() so the ~6 KB is returned to the heap.
+    #if ARCH_ESP32
+    static constexpr uint16_t PRE_NET_BUF_SIZE = 16384;
+    #else
     static constexpr uint16_t PRE_NET_BUF_SIZE = 8192;
+    #endif  
     std::unique_ptr<uint8_t[]>         _ringMem;
     std::unique_ptr<HuffmanRingBuffer> _preNetBuf;
     std::unique_ptr<HuffmanEncoder>    _encoder;
