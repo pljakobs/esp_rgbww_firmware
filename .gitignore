@@ -65,6 +65,10 @@ pullall
 #exclude documentation for now
 docs
 docs/*
+# keep the agent-skills configuration tracked despite the docs exclusion
+!docs/
+!docs/agents/
+!docs/agents/**
 html
 html/*
 local-doc-archive/
