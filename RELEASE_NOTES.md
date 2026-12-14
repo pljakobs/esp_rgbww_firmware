@@ -2,6 +2,12 @@
 
 ## 2026-10-14
 
+### Internal
+
+- Refactored boot crash-evidence capture/read behind a `BootHealth` module
+  interface (ESP8266 RTC adapter; other platforms no-op). No user-visible
+  behavior change.
+
 ### Reliability and discovery
 
 - Fixed mDNS query propagation after hostname changes so API, controller-chatter,
