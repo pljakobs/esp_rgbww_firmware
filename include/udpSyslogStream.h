@@ -130,11 +130,17 @@ public:
      * has obtained an IP address so that UDP packets can actually be routed.
      * Safe to call multiple times; does nothing if the buffer has already been freed.
      */
-    void drainPreNetBuffer()
+    void drainPreNetBuffer(Delegate<void()> onComplete = nullptr)
     {
+        _onDrainComplete = onComplete;
         if(!_preNetBuf) {
             // Experimental no-buffer mode: GotIP reached, switch to direct UDP path.
             _ready = true;
+            if(_onDrainComplete) {
+                auto cb = _onDrainComplete;
+                _onDrainComplete = nullptr;
+                cb();
+            }
             return;
         }
 
@@ -260,6 +266,11 @@ private:
                 println(ev);
             }
             flushPending();
+            if(_onDrainComplete) {
+                auto cb = _onDrainComplete;
+                _onDrainComplete = nullptr;
+                cb();
+            }
             return;
         }
 
@@ -369,6 +380,11 @@ public:
     uint16_t preNetBufferedFrames() const { return _preNetBuf ? _preNetBuf->count() : 0; }
     uint16_t preNetEvictedFrames() const { return _preNetBuf ? _preNetBuf->evictedCount() : _drainEvicted; }
 
+    // Exclusive mode: while true, flushPending() paces sends without yielding
+    // (busy-wait + WDT feed) so no other task can interleave log lines into a
+    // burst such as a crash report. Use only for short, bounded bursts.
+    void setExclusive(bool exclusive) { _exclusive = exclusive; }
+
     void enable() { _enabled = true; }
     void disable() { _enabled = false; }
     void setStatus(bool status) {_enabled=status;}
@@ -415,6 +431,28 @@ private:
     void flushPending()
     {
         while (_enabled && _pendingCount > 0) {
+            // Pace post-drain UDP sends to avoid swamping lwIP's pbuf pool when a
+            // burst (e.g. a crash report) is emitted. The drain path is already
+            // paced by _drainTimer and runs with _ready == false.
+            //
+            // In exclusive mode (crash report) do not yield: delay() would let
+            // other tasks log and interleave into the dump. Busy-wait in small
+            // chunks instead so the WDT is serviced.
+            if(_ready && _lastSendMs != 0) {
+                uint32_t elapsed = millis() - _lastSendMs;
+                if(elapsed < DRAIN_INTERVAL_MS) {
+                    uint32_t remaining = DRAIN_INTERVAL_MS - elapsed;
+                    if(_exclusive) {
+                        while(remaining-- > 0) {
+                            delayMicroseconds(1000);
+                            system_soft_wdt_feed();
+                        }
+                    } else {
+                        delay(DRAIN_INTERVAL_MS - elapsed);
+                    }
+                }
+            }
+
             int sendBuf = _pendingOrder[_pendingHead];
             _pendingHead = (_pendingHead + 1) % 2;
             _pendingCount--;
@@ -443,6 +481,7 @@ private:
             msg = hdr + msg + '\n';
 
             _udp.sendTo(IpAddress(_host), _port, msg.c_str(), msg.length());
+            _lastSendMs = millis();
 
             _buf[sendBuf] = "";
         }
@@ -461,6 +500,8 @@ private:
     bool          _needsSentinel{false};  ///< send restart sentinel at start of next _drainStep()
     uint32_t      _sentinelNonce{0};      ///< nonce to stamp on the sentinel packet
     uint16_t      _drainEvicted{0};       ///< evicted count captured at drain start, for syslog emit
+    uint32_t      _lastSendMs{0};          ///< millis() of last direct UDP send, for post-drain pacing
+    bool          _exclusive{false};       ///< pace sends without yielding so a burst stays contiguous
 
     /// Inter-packet delay during pre-net buffer drain (ms).
     /// 10 ms gives lwIP time to hand each UDP packet to the WiFi chip before the
@@ -487,4 +528,5 @@ private:
     std::unique_ptr<HuffmanRingBuffer> _preNetBuf;
     std::unique_ptr<HuffmanEncoder>    _encoder;
     std::unique_ptr<uint8_t, void(*)(void*)> _drainStaging{nullptr, &free};
+    Delegate<void()> _onDrainComplete;
 };
