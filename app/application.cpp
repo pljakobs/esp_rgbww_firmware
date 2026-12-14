@@ -46,6 +46,7 @@
 #if defined(ESP8266)
   #include <osapi.h>
 #endif
+#include <boothealth_crash_evidence.h>
 #if ARCH_HOST
 	#include <malloc_count.h>
 #endif
@@ -168,15 +169,7 @@ extern "C" void __wrap_user_pre_init(void)
 	__real_user_pre_init();
 }
 
-#endif // ARCH_ESP8266
-
-#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
-// ─── Crash-dump capture ──────────────────────────────────────────────────────
-// ESP8266: captured by custom_crash_callback into RTC user memory (below).
-// ESP32:   the IDF panic handler writes an ELF core dump to the "coredump"
-//          partition; readCrashDump() condenses its summary into this struct.
-//
-// ESP8266 RTC user area: slots 64-127, each 4 bytes → 256 bytes total.
+// ─── Crash-dump capture via RTC user memory ──────────────────────────────────
 // RTC user area: slots 64-127, each 4 bytes → 256 bytes total.
 // Layout: magic(4) + reason(4) + exccause(4) + epc1(4) + epc2(4) + epc3(4)
 //         + excvaddr(4) + depc(4) + stackBase(4) + stackCount(4)
@@ -199,7 +192,6 @@ static_assert(sizeof(CrashDump) == (CRASH_STACK_WORDS + CRASH_METADATA_WORDS) * 
 static CrashDump g_crashDump;
 static bool g_crashDumpValid = false;
 static bool g_crashTelemetryPending = false;
-#endif
 
 #ifdef ARCH_ESP8266
 // Overrides the weak alias in crash_handler.c — runs before the reset.
@@ -337,9 +329,7 @@ void onReady()
 	app.rtc_info = system_get_rst_info();
 	cdebug_i(APPLICATION, "onReady: " ANSI_COLOR_BLUE "Reboot reason: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE ", exccause: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, app.rtc_info->reason, app.rtc_info->exccause);
 
-#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
 	app.readCrashDump();
-#endif
 #ifdef ARCH_ESP8266
 #ifndef SMING_RELEASE
 	osMessageInterceptor.begin(onOsMessage);
@@ -1368,214 +1358,13 @@ void Application::logRestart(){
 	telemetryClient.log(msg);
 }
 
-#ifdef ARCH_ESP8266
 void Application::readCrashDump()
 {
-	CrashDump dump{};
-	system_rtc_mem_read(CRASH_RTC_SLOT, &dump, sizeof(dump));
-	if(dump.magic == CRASH_RTC_MAGIC || dump.magic == CRASH_RTC_MAGIC_OVERFLOW) {
-		g_crashDump = dump;
-		g_crashDumpValid = true;
-		g_crashTelemetryPending = true;
-
-		// Clear magic so it doesn't re-report on subsequent reboots
-		dump.magic = 0;
-		system_rtc_mem_write(CRASH_RTC_SLOT, &dump, sizeof(dump));
-	}
+	g_bootHealth.captureCrashEvidence();
+	g_crashDump = g_bootHealth.crashEvidence();
+	g_crashTelemetryPending = g_crashDump.present;
+	g_bootHealth.clearCrashEvidence();
 }
-#elif defined(ARCH_ESP32)
-#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
-static char g_crashTask[sizeof(esp_core_dump_summary_t::exc_task) + 1];
-static char g_crashPanicReason[128];
-static uint32_t g_coreDumpPartSize;
-static uint32_t g_coreDumpImageSize;
-
-// Raw stack memory of the crashed task (from SP upwards), reported as an IDF-style
-// "Stack memory:" block. Larger than CrashDump::stackWords, which feeds telemetry.
-static constexpr uint32_t CRASH_ESP32_STACK_WORDS = 256;
-static uint32_t g_crashStack[CRASH_ESP32_STACK_WORDS];
-static uint32_t g_crashStackBase;
-static uint32_t g_crashStackCount;
-
-#if CONFIG_IDF_TARGET_ARCH_XTENSA
-// Leading part of XtExcFrame (xtensa_context.h): the crashed task's stack segment
-// in the core dump starts with the exception frame saved by the panic handler.
-struct XtExcFrameHead {
-	uint32_t exit, pc, ps;
-	uint32_t a[16];
-	uint32_t sar, exccause, excvaddr;
-	uint32_t lbeg, lend, lcount;
-};
-static XtExcFrameHead g_crashFrame;
-static bool g_crashFrameValid;
-static uint32_t g_crashBacktrace[sizeof(esp_core_dump_bt_info_t::bt) / sizeof(uint32_t)];
-static uint32_t g_crashBacktraceDepth;
-static bool g_crashBacktraceCorrupted;
-
-struct CoreDumpElfHdr {
-	uint8_t ident[16];
-	uint16_t type, machine;
-	uint32_t version, entry, phoff, shoff, flags;
-	uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
-};
-struct CoreDumpElfPhdr {
-	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
-};
-static constexpr uint32_t COREDUMP_PT_LOAD = 1;
-// core_dump_header_t (data_len, version, tasks_num, tcb_sz, mem_segs_num, chip_rev) precedes the ELF image
-static constexpr uint32_t COREDUMP_HEADER_SIZE = 6 * sizeof(uint32_t);
-
-// The summary only carries backtrace PCs on Xtensa, so pull the exception frame and
-// raw stack of the crashed task straight out of the ELF image. Like IDF's own summary
-// parser, this assumes the task's stack segment directly follows its TCB segment.
-static void readCoreDumpTaskStack(const esp_partition_t* part, uint32_t imageSize, uint32_t tcb)
-{
-	const void* map = nullptr;
-	esp_partition_mmap_handle_t handle;
-	if(esp_partition_mmap(part, 0, imageSize, ESP_PARTITION_MMAP_DATA, &map, &handle) != ESP_OK) {
-		return;
-	}
-	auto image = static_cast<const uint8_t*>(map);
-	auto elf = image + COREDUMP_HEADER_SIZE;
-	const uint32_t elfSize = imageSize - COREDUMP_HEADER_SIZE;
-	CoreDumpElfHdr eh;
-	memcpy(&eh, elf, sizeof(eh));
-	if(memcmp(eh.ident, "\x7f" "ELF", 4) != 0 || eh.phentsize != sizeof(CoreDumpElfPhdr) ||
-	   eh.phoff + uint32_t(eh.phnum) * sizeof(CoreDumpElfPhdr) > elfSize) {
-		esp_partition_munmap(handle);
-		return;
-	}
-	bool tcbFound = false;
-	for(unsigned i = 0; i < eh.phnum; ++i) {
-		CoreDumpElfPhdr ph;
-		memcpy(&ph, elf + eh.phoff + i * sizeof(ph), sizeof(ph));
-		if(ph.type != COREDUMP_PT_LOAD) {
-			continue;
-		}
-		if(!tcbFound) {
-			tcbFound = (ph.vaddr == tcb);
-			continue;
-		}
-		if(ph.offset + ph.filesz > elfSize || ph.filesz < sizeof(XtExcFrameHead)) {
-			break;
-		}
-		memcpy(&g_crashFrame, elf + ph.offset, sizeof(g_crashFrame));
-		if(g_crashFrame.pc & 0x80000000u) {
-			// Windowed-ABI return address encoding (see esp_cpu_process_stack_pc)
-			g_crashFrame.pc = (g_crashFrame.pc & 0x3fffffffu) | 0x40000000u;
-		}
-		g_crashFrameValid = true;
-
-		const uint32_t sp = g_crashFrame.a[1];
-		const uint32_t segEnd = ph.vaddr + ph.filesz;
-		const uint32_t from = (sp >= ph.vaddr && sp < segEnd) ? (sp & ~3u) : ph.vaddr;
-		const uint32_t words = std::min<uint32_t>((segEnd - from) / sizeof(uint32_t), CRASH_ESP32_STACK_WORDS);
-		memcpy(g_crashStack, elf + ph.offset + (from - ph.vaddr), words * sizeof(uint32_t));
-		g_crashStackBase = from;
-		g_crashStackCount = words;
-		break;
-	}
-	esp_partition_munmap(handle);
-}
-#endif // CONFIG_IDF_TARGET_ARCH_XTENSA
-#endif
-
-void Application::readCrashDump()
-{
-#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
-	const esp_partition_t* part =
-		esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, nullptr);
-	if(part == nullptr) {
-		cdebug_e(APPLICATION, "Application::readCrashDump: " ANSI_COLOR_RED "no coredump partition, crashes cannot be captured" ANSI_COLOR_RESET);
-		return;
-	}
-	g_coreDumpPartSize = part->size;
-
-	uint32_t imageSize = 0;
-	if(esp_partition_read(part, 0, &imageSize, sizeof(imageSize)) != ESP_OK || imageSize == 0xFFFFFFFFu) {
-		// Blank (erased) partition: no crash since the last report.
-		return;
-	}
-	esp_err_t err = esp_core_dump_image_check();
-	if(err != ESP_OK) {
-		cdebug_e(APPLICATION, "Application::readCrashDump: " ANSI_COLOR_RED "core dump present but unusable (" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED ", " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED " bytes), erasing" ANSI_COLOR_RESET,
-				 esp_err_to_name(err), imageSize, g_coreDumpPartSize);
-		esp_core_dump_image_erase();
-		return;
-	}
-	g_coreDumpImageSize = imageSize;
-
-	// Large on RISC-V (embedded stack dump), so keep it off the stack.
-	auto summary = static_cast<esp_core_dump_summary_t*>(malloc(sizeof(esp_core_dump_summary_t)));
-	if(summary == nullptr) {
-		cdebug_e(APPLICATION, "Application::readCrashDump: " ANSI_COLOR_RED "no memory for core dump summary, keeping image for next boot" ANSI_COLOR_RESET);
-		return;
-	}
-
-	err = esp_core_dump_get_summary(summary);
-	if(err == ESP_OK) {
-		CrashDump dump{};
-		dump.magic = CRASH_COREDUMP_MAGIC;
-		dump.reason = (rtc_info != nullptr) ? rtc_info->reason : 0;
-		dump.epc1 = summary->exc_pc;
-#if CONFIG_IDF_TARGET_ARCH_XTENSA
-		// Xtensa: the summary carries a decoded backtrace rather than raw stack,
-		// so stackWords holds backtrace PCs (decode-stacktrace.py handles either).
-		const auto& ex = summary->ex_info;
-		dump.exccause = ex.exc_cause;
-		dump.excvaddr = ex.exc_vaddr;
-		dump.epc2 = (ex.epcx_reg_bits & (1 << 1)) ? ex.epcx[1] : 0;
-		dump.epc3 = (ex.epcx_reg_bits & (1 << 2)) ? ex.epcx[2] : 0;
-		dump.stackBase = ex.exc_a[1];
-		const uint32_t depth = std::min<uint32_t>(summary->exc_bt_info.depth, CRASH_STACK_WORDS);
-		memcpy(dump.stackWords, summary->exc_bt_info.bt, depth * sizeof(uint32_t));
-		dump.stackCount = depth;
-
-		g_crashBacktraceDepth = std::min<uint32_t>(summary->exc_bt_info.depth, sizeof(g_crashBacktrace) / sizeof(g_crashBacktrace[0]));
-		memcpy(g_crashBacktrace, summary->exc_bt_info.bt, g_crashBacktraceDepth * sizeof(uint32_t));
-		g_crashBacktraceCorrupted = summary->exc_bt_info.corrupted;
-
-		readCoreDumpTaskStack(part, imageSize, summary->exc_tcb);
-		if(g_crashFrameValid && dump.exccause == 0 && dump.excvaddr == 0) {
-			// The extra-info note can lack EXCCAUSE/EXCVADDR; the saved frame always has them.
-			dump.exccause = g_crashFrame.exccause;
-			dump.excvaddr = g_crashFrame.excvaddr;
-		}
-#else
-		// RISC-V: no on-device backtrace; keep the raw stack words starting at SP.
-		const auto& ex = summary->ex_info;
-		dump.exccause = ex.mcause;
-		dump.excvaddr = ex.mtval;
-		dump.depc = ex.ra;
-		dump.stackBase = ex.sp;
-		const uint32_t words = std::min<uint32_t>(summary->exc_bt_info.dump_size / sizeof(uint32_t), CRASH_STACK_WORDS);
-		memcpy(dump.stackWords, summary->exc_bt_info.stackdump, words * sizeof(uint32_t));
-		dump.stackCount = words;
-
-		g_crashStackBase = ex.sp;
-		g_crashStackCount = std::min<uint32_t>(summary->exc_bt_info.dump_size / sizeof(uint32_t), CRASH_ESP32_STACK_WORDS);
-		memcpy(g_crashStack, summary->exc_bt_info.stackdump, g_crashStackCount * sizeof(uint32_t));
-#endif
-		g_crashDump = dump;
-		g_crashDumpValid = true;
-		g_crashTelemetryPending = true;
-
-		memcpy(g_crashTask, summary->exc_task, sizeof(summary->exc_task));
-		g_crashTask[sizeof(g_crashTask) - 1] = '\0';
-		if(esp_core_dump_get_panic_reason(g_crashPanicReason, sizeof(g_crashPanicReason)) != ESP_OK) {
-			g_crashPanicReason[0] = '\0';
-		}
-	} else {
-		cdebug_e(APPLICATION, "Application::readCrashDump: " ANSI_COLOR_RED "failed to read core dump summary (" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED ")" ANSI_COLOR_RESET,
-				 esp_err_to_name(err));
-	}
-	free(summary);
-
-	// Erase so it doesn't re-report on subsequent reboots
-	esp_core_dump_image_erase();
-#endif
-}
-#endif
 
 void Application::checkCrashLoop()
 {
@@ -1686,11 +1475,11 @@ void Application::reportCrashDump()
     cdebug_i(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_BLUE "Application::reportCrashDump" ANSI_COLOR_RESET);
 
 #ifdef ARCH_ESP8266
-    if(g_crashDumpValid) {
-        g_crashDumpValid = false;
+    if(g_crashDump.present) {
+        g_crashDump.present = false;
         fullDumpReported = true;
 
-        if (g_crashDump.magic == CRASH_RTC_MAGIC_OVERFLOW) {
+        if (g_crashDump.stackOverflow) {
             // Handle Stack Overflow / Corrupted SP
             cdebug_e(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_RED "*** STACK POINTER OUT OF BOUNDS ***" ANSI_COLOR_RESET);
             cdebug_e(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_RED "Corrupted SP: 0x%08x (Valid DRAM range: 0x3FFE8000 - 0x3FFFFFFF)" ANSI_COLOR_RESET,
@@ -2256,4 +2045,47 @@ void Application::pollResetButton()
 uint32_t Application::getUptime()
 {
 	return+_uptimeSeconds;
+}#ifdef ARCH_ESP8266
+static constexpr uint32_t CRASH_STACK_WORDS = CrashEvidence::MaxStackWords;
+static_assert(sizeof(Esp8266CrashDump) == (CRASH_STACK_WORDS + 10) * sizeof(uint32_t), "Esp8266CrashDump must fit safely into the defined memory range");
+
+static CrashEvidence g_crashDump;
+static bool g_crashTelemetryPending = false;
+static BootHealth g_bootHealth(platformCrashEvidenceStore());
+
+// Overrides the weak alias in crash_handler.c — runs before the reset.
+// Keep it minimal: only SDK primitive writes are safe here.
+extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint32_t stack_end)
+{
+    Esp8266CrashDump dump{};
+    dump.reason   = ri->reason;
+    dump.exccause = ri->exccause;
+    dump.epc1     = ri->epc1;
+    dump.epc2     = ri->epc2;
+    dump.epc3     = ri->epc3;
+    dump.excvaddr = ri->excvaddr;
+    dump.depc     = ri->depc;
+    dump.stackBase = stack;
+
+    // Check if the stack pointer is within valid ESP8266 DRAM bounds
+    if (stack >= 0x3FFE8000u && stack < 0x40000000u) {
+        dump.magic = Esp8266RtcCrashEvidenceStore::Magic;
+
+        uint32_t count = 0;
+        for (uint32_t addr = stack; addr < stack_end && count < CrashEvidence::MaxStackWords; addr += 4) {
+            dump.stackWords[count++] = *reinterpret_cast<const uint32_t*>(addr);
+        }
+        dump.stackCount = count;
+    } else {
+        // Stack pointer is out-of-bounds (Stack Overflow / Corruption)
+        dump.magic = Esp8266RtcCrashEvidenceStore::MagicOverflow;
+        dump.stackCount = 0; // Skip reading invalid memory to avoid nested exception
+    }
+
+    system_rtc_mem_write(Esp8266RtcCrashEvidenceStore::RtcSlot, &dump, sizeof(dump));
 }
+#else
+static CrashEvidence g_crashDump;
+static bool g_crashTelemetryPending = false;
+static BootHealth g_bootHealth(platformCrashEvidenceStore());
+#endif
