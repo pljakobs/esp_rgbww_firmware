@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Architecture review — esp_rgbww_firmware</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { border-style: dashed !important; }
+      .leak { stroke: #dc2626; stroke-width: 2px; }
+      .deep-box { background: linear-gradient(135deg, #0f172a, #1e293b); color: #f8fafc; }
+      .thin-box { background: #fff; }
+      pre.mermaid { margin: 0; font-family: inherit; }
+      .diagram-h { min-height: 320px; }
+      .arrow { color: #64748b; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 antialiased">
+    <main class="max-w-6xl mx-auto px-6 py-12 space-y-12">
+      <header class="space-y-4 border-b border-stone-200 pb-8">
+        <p class="text-xs uppercase tracking-[0.2em] text-slate-500">Architecture review</p>
+        <h1 class="font-serif text-4xl text-slate-950">esp_rgbww_firmware</h1>
+        <p class="text-sm text-slate-600 max-w-3xl">Scope (YAGNI): recent hot spots from the last ~40 commits. Focused on <span class="font-mono">app/webserver.cpp</span>, <span class="font-mono">app/application.cpp</span>, <span class="font-mono">app/ledctrl.cpp</span>, <span class="font-mono">app/networking.cpp</span>, <span class="font-mono">include/udpSyslogStream.h</span>, <span class="font-mono">app/configbackup.cpp</span>, <span class="font-mono">app/mqtt.cpp</span>, <span class="font-mono">app/mdnsHandler.cpp</span>, and extension integration. Updated to include boot-health/crash-report and configured-light ownership candidates, and to mark ExtensionRegistry as a real planned seam. Cross-checked against <span class="font-mono">FIRMWARE_ARCHITECTURE.md</span> (current 5.2/experimental == origin/5.2/experimental; differs from origin/5.1/develop) and <span class="font-mono">origin/5.2/experimental:plan/5.2-addressable-leds.md</span>. No <span class="font-mono">GLOSSARY.md</span> / ADRs found; proceeded silently.</p>
+        <div class="flex flex-wrap gap-3 text-xs text-slate-600">
+          <span class="inline-flex items-center gap-2"><span class="w-4 h-4 border border-slate-500 bg-white inline-block"></span>module</span>
+          <span class="inline-flex items-center gap-2"><span class="w-4 h-4 border border-dashed border-slate-500 bg-white inline-block"></span>seam</span>
+          <span class="inline-flex items-center gap-2"><span class="w-4 h-1 bg-red-500 inline-block"></span>leakage / coupling</span>
+          <span class="inline-flex items-center gap-2"><span class="w-4 h-4 deep-box inline-block"></span>deep module</span>
+        </div>
+      </header>
+
+      <section id="candidates" class="space-y-10">
+
+        <!-- Candidate 1 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 1</p>
+              <h2 class="font-serif text-2xl mt-1">Collapse the <span class="font-mono">Application</span> service locator into a composition root</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">mixed (in-process / ports &amp; adapters)</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">app/application.cpp (2259 LOC), include/application.h (235), referenced by app/webserver.cpp (~58 <span class="font-mono">app.*</span> refs), app/ledctrl.cpp (~57), app/networking.cpp (~27), app/mqtt.cpp, app/mdnsHandler.cpp, app/telemetry.cpp</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (shallow boundary, deep god module)</p>
+              <div class="diagram-h">
+                <pre class="mermaid">
+flowchart TB
+  subgraph APP["Application (public members, global app)"]
+    A1[boot/init]
+    A2[FS mount/migrate]
+    A3[crash dump/read/report]
+    A4[crash-loop guard / RTC]
+    A5[service start/stop order]
+    A6[timers/buttons/OTA checks]
+  end
+  W[webserver.cpp] -->|"app.cfg / api / ina219"| APP
+  N[networking.cpp] -->|"app.startNetworkServices / reportCrashDump"| APP
+  L[ledctrl.cpp] -->|"app.lights / cfg / eventserver / mqtt"| APP
+  M[mqtt.cpp] -->|"app.cfg / rgbwwctrl / webserver"| APP
+  APP --> CFG[("ConfigDB / FS / RTC / WiFi")]
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  linkStyle 0,1,2,3 stroke:#dc2626,stroke-width:2px;
+                </pre>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (deep module behind a seam)</p>
+              <div class="diagram-h flex items-center">
+                <div class="w-full deep-box rounded-lg p-4 border border-slate-700">
+                  <p class="text-xs uppercase tracking-wider text-slate-300 mb-2">BootCoordinator / RuntimeServices (deep module)</p>
+                  <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-200">
+                    <div class="bg-slate-800/70 rounded p-2">boot phase policy</div>
+                    <div class="bg-slate-800/70 rounded p-2">crash/health policy</div>
+                    <div class="bg-slate-800/70 rounded p-2">store migration ordering</div>
+                    <div class="bg-slate-800/70 rounded p-2">service wiring</div>
+                  </div>
+                  <div class="mt-4 border-t border-dashed border-slate-400 pt-3">
+                    <p class="text-xs uppercase tracking-wider text-emerald-300">small interface (seam)</p>
+                    <p class="font-mono text-[11px] text-slate-100 mt-1">start(), servicesForWeb(...), servicesForLed(...), reportBootStatus()</p>
+                  </div>
+                  <div class="mt-3 flex gap-2 text-[10px] text-slate-300">
+                    <span class="px-2 py-1 border border-dashed border-slate-500 rounded">web module gets only web deps</span>
+                    <span class="px-2 py-1 border border-dashed border-slate-500 rounded">led module gets only led deps</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p><span class="font-mono">Application</span> is a god module and global service locator; its effective interface is "every public member + boot side effects", so locality is lost and other modules reach through the singleton instead of depending on a narrow interface.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Make <span class="font-mono">Application</span> a thin composition root and deepen a boot/runtime module that hides sequencing, crash/health policy, and service wiring behind an explicit interface.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: boot policy in one module</li><li>leverage: one interface, N call sites</li><li>interface shrinks: no <span class="font-mono">app.*</span> reach-through</li><li>test surface: boot decisions without WiFi/FS/RTC</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> <span class="font-mono">Application::init()</span> mounts/migrates/loads config/wires services; <span class="font-mono">startServices()/startNetworkServices()</span> order concrete timers/services; crash handling (<span class="font-mono">readCrashDump/checkCrashLoop/markFirmwareHealthy/reportCrashDump</span>) and migrations live in the same module; <span class="font-mono">include/application.h</span> exposes concrete subsystems as public members. Deletion test: removing the global service-locator role would force dependency knowledge back to one composition seam.</div>
+        </article>
+
+        <!-- Candidate 2 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 2</p>
+              <h2 class="font-serif text-2xl mt-1">Split <span class="font-mono">ApplicationWebserver</span> into transport and domain adapters</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">in-process / local-substitutable</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">app/webserver.cpp (3285 LOC), include/webserver.h (219), app/apihandler.cpp, app/jsonrpcmessage.cpp, extensions/as7341/*, extensions/ina219/*</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (one module owns transport + meaning)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart TB
+  WS[ApplicationWebserver]
+  WS --> R[HTTP routes/static/upgrade]
+  WS --> A[auth cache + digest/challenge]
+  WS --> Q[WS sessions + queue + ping + load shed]
+  WS --> RPC[JSON-RPC parse/dispatch]
+  WS --> CFG[config backup/restore handlers]
+  WS --> OTA[OTA/webapp handlers]
+  WS --> EX1[AS7341 endpoint/state/WS stream]
+  WS --> EX2[INA219 publish/render]
+  RPC --> APP[("app.api / app.cfg / app.*")]
+  EX1 --> APP
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  linkStyle 8,9 stroke:#dc2626,stroke-width:2px;
+              </pre></div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (deep transport module + adapters at seams)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart LR
+  C[HTTP/WS client] --> T["HttpWsTransport<br/>(deep module)"]
+  subgraph TBOX[HttpWsTransport]
+    T1[auth/session/cache]
+    T2[connection limits/backpressure]
+    T3[request/WS frame dispatch]
+  end
+  T --> S1((seam: RpcGateway))
+  T --> S2((seam: EndpointHandler))
+  T --> S3((seam: ExtensionEndpointProvider))
+  S1 --> API[Api module]
+  S2 --> DOM[Config/OTA/Webapp adapters]
+  S3 --> E[AS7341 / INA219 adapters]
+  classDef seam stroke:#64748b,stroke-dasharray: 4 4,stroke-width:2px;
+  class S1,S2,S3 seam;
+              </pre></div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p>The module's interface is "every HTTP path + WS behavior + global app state". Transport policy, auth, RPC semantics, and extension-specific behavior leak into one implementation, so a protocol or extension change touches the same 3k-LOC module.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Deepen a transport module that owns connection/auth/session/queueing policy, and move command/endpoint meaning behind small adapter interfaces.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: WS queue/auth bugs in one module</li><li>leverage: one transport interface, many endpoints</li><li>test surface: fake request/socket, no TCP stack</li><li>interface shrinks: extensions stop leaking into core</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> `WsAuthState`/queue/flush/ping/load-shedding, `ensureSecurityCache/authenticateExec`, JSON-RPC dispatch through `app.api`, config/OTA/webapp handlers, and AS7341/INA219-specific routes & WS stream all live in `app/webserver.cpp`. Deletion test: deleting transport policy from endpoint handlers would concentrate connection/auth complexity in one place.</div>
+        </article>
+
+        <!-- Candidate 3 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 3</p>
+              <h2 class="font-serif text-2xl mt-1">Deepen LED hardware-plan resolution away from LED runtime control</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">in-process / ports &amp; adapters</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">app/ledctrl.cpp (1381 LOC), include/ledctrl.h (200), app/application.cpp (wiring), include/pinconfig.h / Pins config usage, app-config.cfgdb (hardware.configuration)</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (runtime + planning + publication entangled)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart TB
+  LED[APPLedCtrl]
+  LED --> RES[resolveInputs/pin validation]
+  LED --> PLAN[reload/rebuild light set]
+  LED --> PWM[PWM/timer start]
+  LED --> RUN[fade/step/command runtime]
+  LED --> PUB[publish eventserver/MQTT/clock]
+  LED --> STORE[persist/restore color + signature]
+  RES --> APP[("app.cfg / app.socPins / app.lights")]
+  PUB --> APP
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  linkStyle 6,7 stroke:#dc2626,stroke-width:2px;
+              </pre></div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (deep planning module, narrow runtime interface)</p>
+              <div class="diagram-h">
+                <div class="space-y-3">
+                  <div class="border border-dashed border-slate-400 rounded p-3 bg-white">
+                    <p class="text-xs uppercase tracking-wider text-slate-500">seam: LightTopologyPlan</p>
+                    <p class="font-mono text-[11px] mt-1">resolve(hardwareCfg, pinDb) -> plan / errors</p>
+                    <p class="text-[10px] text-slate-500 mt-1">pins, PWM banks, future digital strings/segments</p>
+                  </div>
+                  <div class="deep-box rounded p-3">
+                    <p class="text-xs uppercase tracking-wider text-slate-300">APPLedCtrl (deep runtime module)</p>
+                    <p class="font-mono text-[11px] mt-1 text-slate-100">apply(plan), command(...), step(), snapshot()</p>
+                    <div class="mt-2 grid grid-cols-3 gap-2 text-[10px] text-slate-200">
+                      <div class="bg-slate-800/70 rounded p-1.5">timing</div>
+                      <div class="bg-slate-800/70 rounded p-1.5">output apply</div>
+                      <div class="bg-slate-800/70 rounded p-1.5">transitions</div>
+                    </div>
+                  </div>
+                  <div class="border border-dashed border-slate-400 rounded p-3 bg-white">
+                    <p class="text-xs uppercase tracking-wider text-slate-500">seam: LightStatePublisher</p>
+                    <p class="font-mono text-[11px] mt-1">publish(state) -> eventserver/mqtt</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p>LED runtime, config/pin resolution, rebuild lifecycle, persistence, and publication share one module and global <span class="font-mono">app</span> state. Planning bugs and animation bugs lack locality. The 5.2 addressable plan increases this pressure (physical strings, pin ownership across PWM/strings/I2C/buttons, segment bounds, resource limits).</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Extract a deep plan resolver that turns config + pin/board capability data into a validated runtime plan; keep <span class="font-mono">APPLedCtrl</span> focused on applying commands/timing against that plan. The plan owns validation; runtime owns execution.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: pin/plan rules in one module</li><li>test surface: fixture config -> plan/errors</li><li>leverage: one publisher seam, N outputs</li><li>interface clarifies runtime vs setup</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> <span class="font-mono">resolveInputs()</span> validates I2C/buttons/clear pins via <span class="font-mono">Pins::Root</span>; <span class="font-mono">init()/reload()</span> watch ConfigDB commits and rebuild <span class="font-mono">app.lights</span>; <span class="font-mono">start*()</span> wires timers/PWM; <span class="font-mono">publishToEventServer/publishToMqtt/schedulePublish()</span> handle outputs. <span class="font-mono">FIRMWARE_ARCHITECTURE.md</span> confirms <span class="font-mono">APPLedCtrl</span> owns PWM resources and board-capacity/conflict checks. The 5.2 plan adds physical-string ownership and atomic topology validation, making a pure plan/validate module more valuable.</div>
+        </article>
+
+        <!-- Candidate 4 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 4</p>
+              <h2 class="font-serif text-2xl mt-1">Make <span class="font-mono">AppWIFI</span> report connectivity, not orchestrate the system</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">in-process / ports &amp; adapters</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">app/networking.cpp (512 LOC), include/networking.h, include/udpSyslogStream.h (drain seam), app/application.cpp (service startup)</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (connectivity module reaches upward)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart TB
+  WIFI[AppWIFI callbacks]
+  WIFI --> CON[WiFi/AP/scan/connect]
+  WIFI --> SVC[app.startNetworkServices]
+  WIFI --> MDNS[mdns/controllers]
+  WIFI --> MQTT[app.mqttclient.start]
+  WIFI --> OTA[webapp OTA check timer]
+  WIFI --> CR[udpSyslog drain + reportCrashDump]
+  SVC --> APP[(global app)]
+  CR --> APP
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  linkStyle 2,3,4,5,6,7 stroke:#dc2626,stroke-width:2px;
+              </pre></div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (connectivity seam, orchestration above it)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart LR
+  SDK[WiFi SDK adapter] --> WIFI["AppWIFI<br/>(deep connectivity module)"]
+  WIFI --> EVT((seam: ConnectivityEvents))
+  EVT --> ORCH[NetworkServicesCoordinator]
+  ORCH --> MDNS[mDNS/controllers]
+  ORCH --> MQTT[MQTT]
+  ORCH --> LOG[Syslog drain/report]
+  ORCH --> OTA[Webapp OTA check]
+  classDef seam stroke:#64748b,stroke-dasharray: 4 4,stroke-width:2px;
+  class EVT seam;
+              </pre></div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p>WiFi callbacks own both connectivity state and app-level startup order. The seam leaks upward (<span class="font-mono">AppWIFI</span> knows crash reporting/OTA/MQTT) and downward (direct SDK globals), so tests need the whole system.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Keep <span class="font-mono">AppWIFI</span> deep on connection policy; expose connectivity events to a coordinator that owns service startup sequencing.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: WiFi retry policy isolated</li><li>locality: startup order in one coordinator</li><li>test surface: fake connectivity events</li><li>leverage: one connectivity interface</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> `_STAConnected()` mutates config/hostname and calls `app.startNetworkServices()`; `_STAGotIP()` starts mDNS/controllers/MQTT, drains syslog and reports crash dump, schedules webapp OTA; `stopAp()` consults `app.webappOta`. The crash-dump drain bug fixed in this session lives exactly at this leaked seam.</div>
+        </article>
+
+        <!-- Candidate 5 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 5</p>
+              <h2 class="font-serif text-2xl mt-1">Concentrate boot-store maintenance behind one module</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">in-process / local-substitutable</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">app/application.cpp (migration/crash-loop), app/configbackup.cpp, include/configbackup.h, include/udpSyslogStream.h</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (boot safety policy spread out)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart TB
+  A[Application.init] --> CB[ConfigBackup.beginBoot]
+  A --> M1[migrateWebappStore]
+  A --> M2[migrateLegacyHaMqttConfig]
+  A --> CDB[ConfigDB load/save]
+  A --> H[markFirmwareHealthy/commitBoot]
+  A --> CL[checkCrashLoop RTC/reset]
+  M2 --> FS[(fileGetContent/fileSetContent/rename)]
+  CL --> RTC[(RTC/OTA partition/restart)]
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  linkStyle 6,7 stroke:#dc2626,stroke-width:2px;
+              </pre></div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (one deep boot-store module)</p>
+              <div class="diagram-h">
+                <div class="deep-box rounded-lg p-4 border border-slate-700 h-full">
+                  <p class="text-xs uppercase tracking-wider text-slate-300 mb-2">BootStoreMaintenance (deep module)</p>
+                  <p class="font-mono text-[11px] text-emerald-300 mb-3">prepareBoot(fs, rtc, ota) -> BootDecision</p>
+                  <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-200">
+                    <div class="bg-slate-800/70 rounded p-2">snapshot/restore</div>
+                    <div class="bg-slate-800/70 rounded p-2">webapp/config migration</div>
+                    <div class="bg-slate-800/70 rounded p-2">crash-loop guard</div>
+                    <div class="bg-slate-800/70 rounded p-2">healthy-commit rule</div>
+                  </div>
+                  <p class="mt-3 text-[11px] text-slate-400">ConfigBackup becomes an implementation detail, not a boot-policy peer.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p>Boot-time store evolution and safety policy are split across <span class="font-mono">Application</span> and <span class="font-mono">ConfigBackup</span>, with direct FS/RTC/restart effects. The rules for "safe to boot/migrate/commit" lack locality.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Deepen one boot-store maintenance module over small FS/RTC/OTA adapters; keep <span class="font-mono">Application</span> as caller of one boot decision.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: migration + recovery rules together</li><li>test surface: fixture FS/RTC, no reboot</li><li>leverage: one boot policy for N stores</li><li>interface: one prepare/commit seam</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> `Application::init()` sequences snapshot/migrations/ConfigDB load; `migrateLegacyHaMqttConfig()` contains transactional-ish file logic and schema knowledge; `checkCrashLoop()/markFirmwareHealthy()` use RTC/reset/OTA partition policy; `ConfigBackup` owns snapshot/restore/prune. Real seam; platform adapters remain.</div>
+        </article>
+
+        <!-- Candidate 6 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 6</p>
+              <h2 class="font-serif text-2xl mt-1">Make <span class="font-mono">ExtensionRegistry</span> the integration seam for extensions</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">in-process / ports &amp; adapters</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">extensions/as7341/*, extensions/ina219/*, app/webserver.cpp (AS7341/INA219 handlers), app/mqtt.cpp (INA219 publish), include/application.h (concrete extension members), app/application.cpp (wiring)</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (concrete extension knowledge leaks)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart LR
+  APP[Application owns concrete extensions] --> INA[INA219]
+  APP --> AS[AS7341]
+  WS[Webserver] -->|"HAS_* routes / state / WS"| INA
+  WS -->|"HAS_* routes / state / WS"| AS
+  MQTT[MQTT] -->|publishIna219 on connect| INA
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  linkStyle 1,2,3 stroke:#dc2626,stroke-width:2px;
+              </pre></div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (one adapter-shaped seam)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart LR
+  REG["ExtensionRegistry<br/>(deep module)"] --> P((seam: ExtensionProvider))
+  P --> INA[INA219 adapter]
+  P --> AS[AS7341 adapter]
+  P --> FUT[future extension adapter]
+  WS[Webserver] --> REG
+  MQTT[MQTT] --> REG
+  APP[Application] --> REG
+  classDef seam stroke:#64748b,stroke-dasharray: 4 4,stroke-width:2px;
+  class P seam;
+              </pre></div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p>Extension behavior is integrated by scattered <span class="font-mono">#if HAS_*</span> branches across core modules. Adding an extension requires coordinated edits in webserver, MQTT, and application, so extension growth leaks into unrelated modules.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Deepen an <span class="font-mono">ExtensionRegistry</span> module: extensions register as adapters behind one provider interface (identity/build/runtime availability, routes/RPC hooks, publish hooks, WS stream capability). Core modules ask the registry, not concrete extensions.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: extension behavior near extension</li><li>leverage: one core integration path, N extensions</li><li>interface: explicit extension seam</li><li>test surface: fake provider/registry</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> AS7341 has dedicated web/WS/RPC handling in <span class="font-mono">webserver.cpp</span>; INA219 has publish/render paths in <span class="font-mono">webserver.cpp</span> and <span class="font-mono">mqtt.cpp</span>; <span class="font-mono">Application</span> stores concrete extension members. Real seam (two adapters today, more planned): build-time and runtime availability already vary, and the registry is the natural place to tally extensions and expose their APIs.</div>
+        </article>
+
+        <!-- Candidate 7 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 7</p>
+              <h2 class="font-serif text-2xl mt-1">Deepen boot health and crash reporting into one module</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">ports &amp; adapters</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">app/application.cpp (readCrashDump/reportCrashDump/checkCrashLoop/markFirmwareHealthy), include/application.h (CrashDump/CrashLoopGuard/CrashReportStatus), app/networking.cpp (trigger), include/udpSyslogStream.h (drain/send pacing seam), app/configbackup.cpp (healthy-commit)</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (policy/effects spread across modules)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart TB
+  APP[Application]
+  APP --> RD[readCrashDump: coredump/RTC]
+  APP --> CL[checkCrashLoop: RTC/OTA/restart]
+  APP --> MH[markFirmwareHealthy: backup.commitBoot]
+  APP --> RP[reportCrashDump: format + syslog write]
+  NET[AppWIFI._STAGotIP] --> DRAIN[udpSyslogStream.drainPreNetBuffer]
+  DRAIN --> RP
+  RP --> UDP[UdpSyslogStream buffer/send]
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  linkStyle 4,5 stroke:#dc2626,stroke-width:2px;
+              </pre></div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (one deep module, explicit seams)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart LR
+  BOOT[Boot/App startup] --> BH["BootHealthReporter<br/>(deep module)"]
+  NET[Network ready] --> BH
+  BH --> P1((seam: CrashStore))
+  BH --> P2((seam: BootState/RTC))
+  BH --> P3((seam: ReportSink))
+  P1 --> CD[coredump/partition adapter]
+  P2 --> RTC[RTC/reset/OTA adapter]
+  P3 --> SYS[syslog drain+paced send]
+  classDef seam stroke:#64748b,stroke-dasharray: 4 4,stroke-width:2px;
+  class P1,P2,P3 seam;
+              </pre></div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p>Crash capture, boot-loop guard, healthy-mark commit, and crash-report transport are split across <span class="font-mono">Application</span>, <span class="font-mono">AppWIFI</span>, and <span class="font-mono">UdpSyslogStream</span>. The recent missing-header bug was caused by this leaked seam.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Deepen a boot-health/crash-report module that owns the policy: read crash evidence, decide boot-loop response, mark healthy, and emit a paced report when a sink is ready.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: crash/boot-loop bugs in one module</li><li>interface: "report when ready", no transport leak</li><li>test surface: fake RTC/store/sink</li><li>leverage: ESP8266+ESP32 paths behind one seam</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> `Application` owns coredump read/format/report and RTC crash-loop guard; `networking.cpp` decides when to drain+report; `udpSyslogStream.h` owns drain pacing/buffering. The drain-not-complete/report-requeued bug crossed all three. Real seam: crash store, boot-state/reset, and report sink vary independently (host/fake adapters possible).</div>
+        </article>
+
+        <!-- Candidate 8 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 8</p>
+              <h2 class="font-serif text-2xl mt-1">Deepen configured-light ownership into a <span class="font-mono">LightRegistry</span> module</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">in-process / ports &amp; adapters</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">app/ledctrl.cpp (resolve/reload/rebind/publish), include/ledctrl.h (VirtualLight), app/application.cpp (app.lights/getLight), app/apihandler.cpp + app/jsonprocessor.cpp (selector lookup), app/webserver.cpp/eventserver/mqtt (index-based publication), app-config.cfgdb (lights[] config). 5.2 plan: <span class="font-mono">origin/5.2/experimental:plan/5.2-addressable-leds.md</span>.</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (identity/lifecycle rules spread out)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart TB
+  CFG[ConfigDB lights array] --> LC[APPLedCtrl reload resolve]
+  LC --> V[(app.lights vector)]
+  API[JSON-RPC webserver] --> GET["app.getLight(name/index)"]
+  GET --> V
+  PUB[eventserver mqtt publish] --> V
+  LC --> KIND[RGBWWLed PWM only today]
+  FUT[addressable kind planned] -.-> LC
+  FUT -.-> GET
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  classDef future stroke:#7c3aed,stroke-dasharray: 4 4;
+  linkStyle 1,2,3,4 stroke:#dc2626,stroke-width:2px;
+  class FUT future;
+              </pre></div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (one deep registry module, kind adapters)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart LR
+  CFG[config plan] --> REG["LightRegistry<br/>(deep module)"]
+  REG --> IF((seam: Light interface))
+  IF --> PWM[PWM light implementation]
+  IF --> ADDR[addressable light implementation]
+  ADDR --> OUT((seam: output compositor))
+  CALL[RPC web event mqtt callers] --> REG
+  REG --> RULES["name = stable identity<br/>index = shorthand<br/>default / reload / rebind"]
+  classDef seam stroke:#64748b,stroke-dasharray: 4 4,stroke-width:2px;
+  class IF,OUT seam;
+              </pre></div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p>Configured-light identity and lifecycle are leaked across a raw vector (<span class="font-mono">app.lights</span>), selector lookup (<span class="font-mono">getLight</span>/JSON-RPC), reload/rebind logic in <span class="font-mono">APPLedCtrl</span>, and index-based publication. <span class="font-mono">name</span> is the real stable identity but index shorthand resolution is spread out. The 5.2 addressable plan adds a second light kind (segments/per-LED indices, animations, overlap), which would multiply these leak sites.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Deepen a <span class="font-mono">LightRegistry</span> module that owns the configured-light set and invariants (name stable identity, index shorthand, default light, reload/rebind/replace). It returns light instances through one core <span class="font-mono">Light</span> interface; kind selection (PWM, addressable/FastLED-style) is an implementation detail. Per the 5.2 plan, logical state/animation/color conversion stays separate from the physical output backend; overlap/composition is a separate seam (Candidate 9), not registry responsibility.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: identity + lifecycle rules in one module</li><li>leverage: one lookup/apply path for N callers and N kinds</li><li>interface: callers see <span class="font-mono">Light</span>, not PWM/addressable details</li><li>test surface: plan/lookup/rebind without hardware</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> <span class="font-mono">APPLedCtrl::reload()</span> resolves config, reuses/rebuilds <span class="font-mono">RGBWWLed</span> instances, swaps <span class="font-mono">app.lights</span>, and publishes changes; <span class="font-mono">app.getLight()</span>/JSON-RPC resolve selector/index; eventserver/MQTT iterate/publish by index. The 5.2 addressable plan (<span class="font-mono">origin/5.2/experimental:plan/5.2-addressable-leds.md</span>) confirms the pressure: digital virtual lights sit alongside analog PWM lights, same core API/identity space, stable IDs/indexes/default preserved, but with explicit backend discriminator, segments/per-LED indices/animations and an explicit physical-output/compositor seam ("separate logical state/animations and color conversion from the physical output backend"; one coherent frame per physical string).</div>
+          <div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-3"><span class="font-semibold">Distinction from ExtensionRegistry:</span> <span class="font-mono">ExtensionRegistry</span> is for heterogeneous capability modules with different APIs and selective build/runtime availability. <span class="font-mono">LightRegistry</span> is for configured instances of one domain concept sharing one core <span class="font-mono">Light</span> interface and common identity/lookup/lifecycle rules; PWM/addressable are implementations behind that same interface, not unrelated extensions.</div>
+        </article>
+
+        <!-- Candidate 9 -->
+        <article class="bg-white border border-stone-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-wider text-slate-500">Candidate 9</p>
+              <h2 class="font-serif text-2xl mt-1">Separate logical light rendering from physical addressable output/composition</h2>
+            </div>
+            <div class="flex gap-2 items-center">
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">ports &amp; adapters</span>
+            </div>
+          </div>
+          <div class="text-sm text-slate-700">
+            <p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Files</p>
+            <p class="font-mono text-xs leading-6">planned by <span class="font-mono">origin/5.2/experimental:plan/5.2-addressable-leds.md</span>; touches future <span class="font-mono">app/ledctrl.cpp</span>, RGBWWLed integration seam, FastLED/component backend, app-config.cfgdb (physical strings/segments/overlaps)</p>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">Before (risk: second divergent color/effect path)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart TB
+  L1[virtual light A] --> R1[own render path]
+  L2[virtual light B] --> R2[own render path]
+  R1 --> HW1[physical string driver]
+  R2 --> HW1
+  R1 --> X[duplicate correction/brightness/blend rules]
+  R2 --> X
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  linkStyle 2,3,4,5 stroke:#dc2626,stroke-width:2px;
+              </pre></div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-stone-50 p-4">
+              <p class="text-xs uppercase tracking-wider text-slate-500 mb-3">After (deep compositor/output module)</p>
+              <div class="diagram-h"><pre class="mermaid">
+flowchart LR
+  LA[Light A logical frame] --> C["AddressableCompositor<br/>(deep module)"]
+  LB[Light B logical frame] --> C
+  C --> S1((seam: PixelOutput))
+  S1 --> D1[FastLED or RMT adapter]
+  C --> RULES["segments / overlap blend<br/>one frame per string"]
+  classDef seam stroke:#64748b,stroke-dasharray: 4 4,stroke-width:2px;
+  class S1 seam;
+              </pre></div>
+            </div>
+          </div>
+          <div class="grid md:grid-cols-3 gap-4 text-sm">
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Problem</p><p>Addressable lights introduce segments, per-LED indices, animations, and shared-pixel overlaps. Without a seam, color correction, blending, brightness, and physical output can diverge per light/kind and bypass overlap rules.</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Solution</p><p>Deepen a compositor/output module: logical lights render frames; the compositor applies segment mapping and overlap blending; a physical output adapter submits one coherent frame per string. The plan's rule anchors this: "Separate logical state/animations and color conversion from the physical output backend."</p></div>
+            <div><p class="text-xs uppercase tracking-wider text-slate-500 mb-1">Wins</p><ul class="list-disc pl-5 space-y-1"><li>locality: overlap/blend/output timing in one module</li><li>leverage: one output path for N lights/segments</li><li>test surface: frame-in/frame-out golden tests</li><li>interface: backend adapter swappable (FastLED/full vs selected parts)</li></ul></div>
+          </div>
+          <div class="text-xs text-slate-600 bg-stone-50 border border-stone-200 rounded p-3"><span class="font-semibold">Evidence:</span> 5.2 plan requires segment mapping, explicit overlap blends (max two contributors), one coherent frame per physical string, no second correction pass, and target-specific transport behind FastLED. It also sets flash/feasibility constraints (ESP32 slot headroom). This is a real seam (output backend varies; compositor rules are stable) but depends on 5.2 feasibility decisions.</div>
+          <div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded p-3"><span class="font-semibold">Dependency:</span> Keep this separate from <span class="font-mono">LightRegistry</span> (identity/lookup/lifecycle) and from Candidate 3 (config/plan validation). The compositor owns frame composition/output; the registry owns which logical light exists; the plan resolver owns whether config is valid.</div>
+        </article>
+
+      </section>
+
+      <section id="top-recommendation" class="bg-slate-900 text-slate-50 rounded-xl p-6 shadow-sm space-y-4">
+        <p class="text-xs uppercase tracking-wider text-slate-300">Top recommendation</p>
+        <div>
+          <h2 class="font-serif text-2xl mt-2">Start with Candidate 7 if crash/boot reliability is active; otherwise Candidate 2</h2>
+          <p class="mt-3 text-slate-200 max-w-3xl"><span class="font-semibold text-white">Candidate 7</span> is the narrowest high-leverage deepening: it concentrates coredump read, crash-loop guard, healthy-mark commit, and paced crash reporting behind one interface. The recent missing crash-header bug crossed <span class="font-mono">Application</span>, <span class="font-mono">AppWIFI</span>, and <span class="font-mono">UdpSyslogStream</span> — exactly the locality gap this module would close. <span class="font-semibold text-white">Candidate 2</span> remains the best next structural investment for the hottest large module (webserver, 3285 LOC) when feature work returns there. <span class="font-semibold text-white">Candidate 6</span> (<span class="font-mono">ExtensionRegistry</span>) and <span class="font-semibold text-white">Candidate 8</span> (<span class="font-mono">LightRegistry</span>) are both strong planned seams: extensions are heterogeneous capability modules (selective build/runtime availability), while lights are configured instances sharing one core <span class="font-mono">Light</span> interface where <span class="font-mono">name</span> is the stable identity and index is shorthand. Addressable/FastLED-style lights make Candidate 8 timely.</p>
+          <p class="mt-4 text-sm flex gap-4"><a class="text-emerald-300 underline underline-offset-4" href="#candidates">See candidates</a></p>
+        </div>
+      </section>
+
+      <footer class="text-xs text-slate-500 pt-4 border-t border-stone-200">
+        Generated from recent git hot spots on 2026-12-14. Vocabulary: module, interface, implementation, depth, seam, adapter, leverage, locality.
+      </footer>
+    </main>
+  </body>
+</html>
