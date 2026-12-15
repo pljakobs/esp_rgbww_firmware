@@ -1,16 +1,8 @@
 #include <boothealth.h>
-#include <cstdio>
-#include <cstdlib>
+#include "boot_health_test_support.h"
 
 namespace
 {
-void require(bool condition, const char* message)
-{
-	if(!condition) {
-		std::fprintf(stderr, "FAIL: %s\n", message);
-		std::exit(1);
-	}
-}
 
 class FakeBootStateStore : public IBootStateStore {
 public:

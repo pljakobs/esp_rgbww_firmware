@@ -6,6 +6,9 @@
 struct CrashEvidence {
     bool present = false;
     bool stackOverflow = false;
+    bool coredump = false;
+    uint32_t coredumpAddress = 0;
+    uint32_t coredumpSize = 0;
     uint32_t reason = 0;
     uint32_t exccause = 0;
     uint32_t epc1 = 0;
@@ -15,7 +18,7 @@ struct CrashEvidence {
     uint32_t depc = 0;
     uint32_t stackBase = 0;
     uint32_t stackCount = 0;
-    static constexpr size_t MaxStackWords = 53;
+    static constexpr size_t MaxStackWords = 50;
     uint32_t stackWords[MaxStackWords]{};
 };
 
@@ -55,12 +58,6 @@ public:
     virtual ~IBootStateStore() = default;
     virtual BootLoopState load() = 0;
     virtual void save(const BootLoopState& state) = 0;
-};
-
-class NullBootStateStore : public IBootStateStore {
-public:
-    BootLoopState load() override { return {}; }
-    void save(const BootLoopState&) override {}
 };
 
 class BootLoopGuard {
