@@ -52,6 +52,7 @@ int main()
 		BootLoopGuard guard(store, 3, 2);
 		auto d = guard.evaluate(false);
 		require(d.action == BootLoopAction::SwitchRom, "threshold triggers switch");
+		require(d.observedBootCount == 3, "observed boot count is logged before reset");
 		require(d.state.bootCount == 0, "boot count reset on switch");
 		require(d.state.switchCount == 1, "switch count incremented");
 	}
@@ -72,6 +73,7 @@ int main()
 		BootLoopGuard guard(store, 3, 2);
 		auto d = guard.evaluate(true);
 		require(d.action == BootLoopAction::Normal, "deliberate reboot does not switch");
+		require(d.observedBootCount == 2, "deliberate reboot reports loaded count");
 		require(d.state.bootCount == 2, "deliberate reboot does not increment counter");
 		require(d.state.switchCount == 1, "deliberate reboot preserves switch count");
 	}
