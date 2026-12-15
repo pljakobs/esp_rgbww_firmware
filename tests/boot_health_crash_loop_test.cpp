@@ -87,6 +87,17 @@ int main()
 		require(d.state.switchCount == 0, "reseed clears switch count");
 	}
 
+	{
+		FakeBootStateStore store;
+		store.state = {BootLoopGuard::Magic, 2, 1};
+		BootLoopGuard guard(store, 3, 2);
+		guard.markHealthy();
+		require(store.saveCount == 1, "healthy mark persists state");
+		require(store.state.magic == BootLoopGuard::Magic, "healthy mark keeps magic");
+		require(store.state.bootCount == 0, "healthy mark clears boot count");
+		require(store.state.switchCount == 0, "healthy mark clears switch count");
+	}
+
 	std::printf("PASS: boot loop guard evaluates crash-loop decisions\n");
 	return 0;
 }
