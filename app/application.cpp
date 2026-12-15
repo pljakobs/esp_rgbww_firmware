@@ -40,8 +40,7 @@
 #include <CallbackTiming.h>
 #ifdef ARCH_ESP32
 #include <driver/gpio.h>
-#include <esp_core_dump.h>
-#include <esp_partition.h>
+#include <esp_attr.h>
 #endif
 #if defined(ESP8266)
   #include <osapi.h>
@@ -247,50 +246,46 @@ extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint3
 //
 
 
-struct CrashLoopGuard {
-	uint32_t magic;
-	uint16_t bootCount;   // consecutive unexpected reboots (not a deliberate restart)
-	uint16_t switchCount; // automatic ROM switches this episode
+#if defined(ARCH_ESP32)
+// RTC slow memory: retained across software/watchdog/panic resets, but holds
+// garbage after a power-on/brown-out (hence the magic check in BootLoopGuard).
+static RTC_NOINIT_ATTR BootLoopState rtcBootLoopState;
+#endif
+
+class BootLoopStateStore final : public IBootStateStore {
+public:
+	BootLoopState load() override
+	{
+#if defined(ARCH_ESP8266)
+		BootLoopState g{};
+		system_rtc_mem_read(CRASHLOOP_RTC_SLOT, &g, sizeof(g));
+		return g;
+#elif defined(ARCH_ESP32)
+		return rtcBootLoopState;
+#else
+		return hostState_;
+#endif
+	}
+
+	void save(const BootLoopState& state) override
+	{
+#if defined(ARCH_ESP8266)
+		system_rtc_mem_write(CRASHLOOP_RTC_SLOT, &state, sizeof(state));
+#elif defined(ARCH_ESP32)
+		rtcBootLoopState = state;
+#else
+		hostState_ = state;
+#endif
+	}
+
+private:
+#if !defined(ARCH_ESP8266) && !defined(ARCH_ESP32)
+	BootLoopState hostState_{};
+#endif
 };
 
-#if defined(ARCH_ESP8266)
-// RTC user memory blocks: the crash dump uses 64-127 and rboot uses 64, so the
-// upper half (128-191) of the 512-byte user area is free for the guard.
-static CrashLoopGuard loadCrashGuard()
-{
-	CrashLoopGuard g{};
-	system_rtc_mem_read(CRASHLOOP_RTC_SLOT, &g, sizeof(g));
-	return g;
-}
-static void saveCrashGuard(const CrashLoopGuard& g)
-{
-	system_rtc_mem_write(CRASHLOOP_RTC_SLOT, &g, sizeof(g));
-}
-#elif defined(ARCH_ESP32)
-#include <esp_attr.h>
-// RTC slow memory: retained across software/watchdog/panic resets, but holds
-// garbage after a power-on/brown-out (hence the magic check below).
-static RTC_NOINIT_ATTR CrashLoopGuard rtcCrashGuard;
-static CrashLoopGuard loadCrashGuard()
-{
-	return rtcCrashGuard;
-}
-static void saveCrashGuard(const CrashLoopGuard& g)
-{
-	rtcCrashGuard = g;
-}
-#else
-// Host / other: no persistence across resets (fine for emulator testing).
-static CrashLoopGuard hostCrashGuard{};
-static CrashLoopGuard loadCrashGuard()
-{
-	return hostCrashGuard;
-}
-static void saveCrashGuard(const CrashLoopGuard& g)
-{
-	hostCrashGuard = g;
-}
-#endif
+static BootLoopStateStore g_bootLoopStore;
+static BootLoopGuard g_bootLoopGuard(g_bootLoopStore, CRASHLOOP_THRESHOLD, CRASHLOOP_MAX_SWITCHES);
 
 Application app;
 
@@ -1368,64 +1363,32 @@ void Application::readCrashDump()
 
 void Application::checkCrashLoop()
 {
-	CrashLoopGuard g = loadCrashGuard();
-	bool reseeded = false;
-	if(g.magic != CRASHLOOP_MAGIC) {
-		// Uninitialised RTC (power-on / brown-out / first boot): start clean.
-		g.magic = CRASHLOOP_MAGIC;
-		g.bootCount = 0;
-		g.switchCount = 0;
-		reseeded = true;
-	}
-
 	const uint32_t reason = (rtc_info != nullptr) ? rtc_info->reason : uint32_t(REASON_DEFAULT_RST);
-
-	// Reset-reason codes are unreliable on the ESP8266: many hard faults (heap
-	// corruption, hangs, brown-outs) surface as a bare watchdog/unknown reset that
-	// is NOT reported as an exception. So instead of whitelisting "crash" reasons we
-	// count *every* boot that wasn't a deliberate restart, and clear the counter
-	// once the firmware has proven it can stay up (markFirmwareHealthy). Only an
-	// intentional software restart (config apply, OTA, our own ROM switch) and
-	// wake-from-deep-sleep are treated as healthy reboots.
 	const bool deliberate = (reason == REASON_SOFT_RESTART) || (reason == REASON_DEEP_SLEEP_AWAKE);
+	const auto decision = g_bootLoopGuard.evaluate(deliberate);
+	BootLoopState g = decision.state;
 
 	cdebug_i(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_BLUE "crash-loop guard: boot reason=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " deliberate=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " loaded count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " magic=" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RESET,
-			reason, (unsigned)deliberate, g.bootCount, (unsigned)CRASHLOOP_THRESHOLD, g.switchCount, reseeded ? "reseeded" : "ok");
+			reason, (unsigned)deliberate, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, g.switchCount, decision.reseeded ? "reseeded" : "ok");
 
 	if(deliberate) {
-		// Intentional reboot: don't hold it against the firmware. The healthy timer
-		// clears the counter once we've stayed up long enough. Persist in case we
-		// freshly seeded the magic.
-		saveCrashGuard(g);
 		return;
 	}
 
-	if(g.bootCount < 0xFFFF) {
-		g.bootCount++;
-	}
 	cdebug_w(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_YELLOW "crash-loop guard: unexpected reboot (reason " ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW ") count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
-			reason, g.bootCount, (unsigned)CRASHLOOP_THRESHOLD, g.switchCount);
+			reason, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, g.switchCount);
 
-	if(g.bootCount < CRASHLOOP_THRESHOLD) {
-		saveCrashGuard(g);
+	if(decision.action == BootLoopAction::Normal) {
 		return;
 	}
 
-	if(g.switchCount >= CRASHLOOP_MAX_SWITCHES) {
-		// Both ROMs already tried and still crashing — stop flipping to avoid an
-		// endless ping-pong (and needless flash writes). Keep switchCount so we
-		// remember, but clear crashCount so we don't re-evaluate every single boot.
+	if(decision.action == BootLoopAction::GiveUp) {
 		cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: switch budget (" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ") exhausted; both ROMs appear unstable. Staying put until power-cycle / re-flash / OTA." ANSI_COLOR_RESET,
 				(unsigned)CRASHLOOP_MAX_SWITCHES);
-		g.bootCount = 0;
-		saveCrashGuard(g);
 		return;
 	}
 
 #if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
-	g.switchCount++;
-	g.bootCount = 0;
-	saveCrashGuard(g); // persist BEFORE restart so the decision survives the reboot
 	auto before = ota.ota.getRunningPartition();
 	auto after = ota.ota.getNextBootPartition();
 	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED " crashes in a row -> switching ROM from " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " to " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " (switch #" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ")" ANSI_COLOR_RESET,
@@ -1434,28 +1397,25 @@ void Application::checkCrashLoop()
 		System.restart(100);
 		return;
 	}
-	// Switch failed: undo the accounting so we can retry next crash.
 	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: setBootPartition failed, staying on current ROM" ANSI_COLOR_RESET);
-	g.switchCount--;
-	saveCrashGuard(g);
+	// Switch failed: undo the accounting so we can retry next crash.
+	if(g.switchCount > 0) {
+		g.switchCount--;
+	}
+	g_bootLoopStore.save(g);
 #else
-	// No OTA/ROM switching on host builds.
-	g.bootCount = 0;
-	saveCrashGuard(g);
+	(void)g;
 #endif
 }
 
 void Application::markFirmwareHealthy()
 {
-	CrashLoopGuard g = loadCrashGuard();
-	if(g.magic == CRASHLOOP_MAGIC && (g.bootCount != 0 || g.switchCount != 0)) {
+	BootLoopState g = g_bootLoopStore.load();
+	if(g.magic == BootLoopGuard::Magic && (g.bootCount != 0 || g.switchCount != 0)) {
 		cdebug_i(APPLICATION, "Application::markFirmwareHealthy: " ANSI_COLOR_GREEN "crash-loop guard: firmware stable for " ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " ms, clearing counters (was count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN ")" ANSI_COLOR_RESET,
 				(unsigned)CRASHLOOP_HEALTHY_MS, g.bootCount, g.switchCount);
 	}
-	g.magic = CRASHLOOP_MAGIC;
-	g.bootCount = 0;
-	g.switchCount = 0;
-	saveCrashGuard(g);
+	g_bootLoopGuard.markHealthy();
 
 	// Firmware is stable: promote this boot's pre-migration snapshot into the
 	// retained history (lfs1). Crashed boots never get here, so their snapshots

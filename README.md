@@ -353,6 +353,15 @@ Boot
                           └─ Scan for networks
 ```
 
+Boot health is checked before network services start. Saved crash evidence is
+captured by a platform adapter (RTC memory on ESP8266) and reported once the
+network is available. Repeated unexpected reboots increment a
+crash-loop counter; after `CRASHLOOP_THRESHOLD` reboots the firmware switches to
+the other ROM, and after `CRASHLOOP_MAX_SWITCHES` switches it stops flipping and
+stays on the current ROM until a power-cycle, re-flash, or OTA. Staying up for
+`CRASHLOOP_HEALTHY_MS` clears the counters. These values are build-time
+constants; no runtime configuration is required.
+
 ### First-time setup steps
 
 1. **Power on** — with no credentials stored the controller starts an access point:

@@ -1,5 +1,14 @@
 # Release Notes
 
+## 2026-12-15
+
+### Internal
+
+- Moved crash-evidence capture and crash-loop/healthy-boot decisions into the
+  `boothealth` module behind platform-adapter interfaces. Startup now consumes
+  explicit boot-health decisions, while existing crash-report output and ROM
+  rollback behavior are preserved. No user-visible or configuration change.
+
 ## 2026-10-14
 
 ### Internal

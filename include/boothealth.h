@@ -46,6 +46,7 @@ enum class BootLoopAction : uint8_t {
 struct BootLoopDecision {
     BootLoopAction action = BootLoopAction::Normal;
     BootLoopState state{};
+    uint16_t observedBootCount = 0;
     bool reseeded = false;
 };
 
@@ -64,7 +65,7 @@ public:
 
 class BootLoopGuard {
 public:
-    static constexpr uint32_t Magic = 0xC1051001u;
+    static constexpr uint32_t Magic = 0xC1A5107Du;
 
     BootLoopGuard(IBootStateStore& store, uint16_t threshold, uint16_t maxSwitches)
         : store_(store), threshold_(threshold), maxSwitches_(maxSwitches) {}
@@ -79,6 +80,7 @@ public:
             d.state.switchCount = 0;
             d.reseeded = true;
         }
+        d.observedBootCount = d.state.bootCount;
 
         if(deliberateReboot) {
             store_.save(d.state);
@@ -89,6 +91,7 @@ public:
         if(d.state.bootCount < 0xFFFF) {
             d.state.bootCount++;
         }
+        d.observedBootCount = d.state.bootCount;
 
         if(d.state.bootCount < threshold_) {
             d.action = BootLoopAction::Normal;
