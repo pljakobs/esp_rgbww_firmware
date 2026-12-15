@@ -169,35 +169,11 @@ extern "C" void __wrap_user_pre_init(void)
 }
 
 // ─── Crash-dump capture via RTC user memory ──────────────────────────────────
-// RTC user area: slots 64-127, each 4 bytes → 256 bytes total.
-// Layout: magic(4) + reason(4) + exccause(4) + epc1(4) + epc2(4) + epc3(4)
-//         + excvaddr(4) + depc(4) + stackBase(4) + stackCount(4)
-//         + stackWords[53](212) = 256 bytes exactly
-// Output format is compatible with Sming decode-stacktrace.py.
-
-
-struct CrashDump {
-	uint32_t magic;
-	uint32_t reason;
-	uint32_t exccause;
-	uint32_t epc1, epc2, epc3;
-	uint32_t excvaddr, depc;
-	uint32_t stackBase;
-	uint32_t stackCount;
-	uint32_t stackWords[CRASH_STACK_WORDS];
-};
-static_assert(sizeof(CrashDump) == (CRASH_STACK_WORDS + CRASH_METADATA_WORDS) * sizeof(uint32_t), "CrashDump must fit safely into the defined memory range");
-
-static CrashDump g_crashDump;
-static bool g_crashDumpValid = false;
-static bool g_crashTelemetryPending = false;
-
-#ifdef ARCH_ESP8266
-// Overrides the weak alias in crash_handler.c — runs before the reset.
-// Keep it minimal: only SDK primitive writes are safe here.
+// The pre-reset callback writes directly into the RTC slot owned by
+// Esp8266RtcCrashEvidenceStore; startup reads and clears it through BootHealth.
 extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint32_t stack_end)
 {
-    CrashDump dump{};
+    Esp8266CrashDump dump{};
     dump.reason   = ri->reason;
     dump.exccause = ri->exccause;
     dump.epc1     = ri->epc1;
@@ -209,23 +185,27 @@ extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint3
 
     // Check if the stack pointer is within valid ESP8266 DRAM bounds
     if (stack >= 0x3FFE8000u && stack < 0x40000000u) {
-        dump.magic = CRASH_RTC_MAGIC;
+        dump.magic = Esp8266RtcCrashEvidenceStore::Magic;
 
         uint32_t count = 0;
-        for (uint32_t addr = stack; addr < stack_end && count < CRASH_STACK_WORDS; addr += 4) {
+        for (uint32_t addr = stack; addr < stack_end && count < CrashEvidence::MaxStackWords; addr += 4) {
             dump.stackWords[count++] = *reinterpret_cast<const uint32_t*>(addr);
         }
         dump.stackCount = count;
     } else {
         // Stack pointer is out-of-bounds (Stack Overflow / Corruption)
-        dump.magic = CRASH_RTC_MAGIC_OVERFLOW;
+        dump.magic = Esp8266RtcCrashEvidenceStore::MagicOverflow;
         dump.stackCount = 0; // Skip reading invalid memory to avoid nested exception
     }
 
-    system_rtc_mem_write(CRASH_RTC_SLOT, &dump, sizeof(dump));
+    system_rtc_mem_write(Esp8266RtcCrashEvidenceStore::RtcSlot, &dump, sizeof(dump));
 }
 
 #endif // ARCH_ESP8266
+
+static CrashEvidence g_crashDump;
+static bool g_crashTelemetryPending = false;
+static BootHealth g_bootHealth(platformCrashEvidenceStore());
 
 // ─── Crash-loop rollback guard ───────────────────────────────────────────────
 // If the firmware crash-reboots repeatedly in quick succession we assume the
@@ -504,16 +484,7 @@ void Application::sendTelemetry()
 			telemetry.reboot.resetStackBase();
 			telemetry.reboot.resetStackCount();
 			if(g_crashTelemetryPending) {
-				#ifdef ARCH_ESP32
-				// rst_info carries no exception registers on ESP32; use the core dump instead.
-				telemetry.reboot.setExccause(g_crashDump.exccause);
-				telemetry.reboot.setEpc1(g_crashDump.epc1);
-				telemetry.reboot.setEpc2(g_crashDump.epc2);
-				telemetry.reboot.setEpc3(g_crashDump.epc3);
-				telemetry.reboot.setExcvaddr(g_crashDump.excvaddr);
-				telemetry.reboot.setDepc(g_crashDump.depc);
-				#endif
-				const uint32_t stackCount = g_crashDump.stackCount > CRASH_STACK_WORDS ? CRASH_STACK_WORDS : g_crashDump.stackCount;
+				const uint32_t stackCount = g_crashDump.stackCount > CrashEvidence::MaxStackWords ? CrashEvidence::MaxStackWords : g_crashDump.stackCount;
 				telemetry.reboot.setStackBase(g_crashDump.stackBase);
 				telemetry.reboot.setStackCount(stackCount);
 				for(uint32_t i = 0; i < stackCount; ++i) {
@@ -1366,17 +1337,17 @@ void Application::checkCrashLoop()
 	const uint32_t reason = (rtc_info != nullptr) ? rtc_info->reason : uint32_t(REASON_DEFAULT_RST);
 	const bool deliberate = (reason == REASON_SOFT_RESTART) || (reason == REASON_DEEP_SLEEP_AWAKE);
 	const auto decision = g_bootLoopGuard.evaluate(deliberate);
-	BootLoopState g = decision.state;
+	BootLoopState bootState = decision.state;
 
 	cdebug_i(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_BLUE "crash-loop guard: boot reason=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " deliberate=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " loaded count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " magic=" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RESET,
-			reason, (unsigned)deliberate, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, g.switchCount, decision.reseeded ? "reseeded" : "ok");
+			reason, (unsigned)deliberate, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, bootState.switchCount, decision.reseeded ? "reseeded" : "ok");
 
 	if(deliberate) {
 		return;
 	}
 
 	cdebug_w(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_YELLOW "crash-loop guard: unexpected reboot (reason " ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW ") count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
-			reason, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, g.switchCount);
+			reason, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, bootState.switchCount);
 
 	if(decision.action == BootLoopAction::Normal) {
 		return;
@@ -1392,28 +1363,28 @@ void Application::checkCrashLoop()
 	auto before = ota.ota.getRunningPartition();
 	auto after = ota.ota.getNextBootPartition();
 	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED " crashes in a row -> switching ROM from " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " to " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " (switch #" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ")" ANSI_COLOR_RESET,
-			(unsigned)CRASHLOOP_THRESHOLD, before.name().c_str(), after.name().c_str(), g.switchCount);
+			(unsigned)CRASHLOOP_THRESHOLD, before.name().c_str(), after.name().c_str(), bootState.switchCount);
 	if(ota.ota.setBootPartition(after)) {
 		System.restart(100);
 		return;
 	}
 	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: setBootPartition failed, staying on current ROM" ANSI_COLOR_RESET);
 	// Switch failed: undo the accounting so we can retry next crash.
-	if(g.switchCount > 0) {
-		g.switchCount--;
+	if(bootState.switchCount > 0) {
+		bootState.switchCount--;
 	}
-	g_bootLoopStore.save(g);
+	g_bootLoopStore.save(bootState);
 #else
-	(void)g;
+	(void)bootState;
 #endif
 }
 
 void Application::markFirmwareHealthy()
 {
-	BootLoopState g = g_bootLoopStore.load();
-	if(g.magic == BootLoopGuard::Magic && (g.bootCount != 0 || g.switchCount != 0)) {
+	BootLoopState bootState = g_bootLoopStore.load();
+	if(bootState.magic == BootLoopGuard::Magic && (bootState.bootCount != 0 || bootState.switchCount != 0)) {
 		cdebug_i(APPLICATION, "Application::markFirmwareHealthy: " ANSI_COLOR_GREEN "crash-loop guard: firmware stable for " ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " ms, clearing counters (was count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN ")" ANSI_COLOR_RESET,
-				(unsigned)CRASHLOOP_HEALTHY_MS, g.bootCount, g.switchCount);
+				(unsigned)CRASHLOOP_HEALTHY_MS, bootState.bootCount, bootState.switchCount);
 	}
 	g_bootLoopGuard.markHealthy();
 
@@ -1535,6 +1506,15 @@ void Application::reportCrashDump()
                 rtc_info->reason, g_coreDumpPartSize);
     }
     return;
+#endif
+
+#ifdef ARCH_ESP32
+    if(g_crashDump.coredump) {
+        fullDumpReported = true;
+        cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "*** ESP32 CORE DUMP AVAILABLE ***" ANSI_COLOR_RESET);
+        cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "coredump address=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " size=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " bytes" ANSI_COLOR_RESET,
+                g_crashDump.coredumpAddress, g_crashDump.coredumpSize);
+    }
 #endif
 
     // Fallback if no full RTC dump was available
@@ -2005,47 +1985,4 @@ void Application::pollResetButton()
 uint32_t Application::getUptime()
 {
 	return+_uptimeSeconds;
-}#ifdef ARCH_ESP8266
-static constexpr uint32_t CRASH_STACK_WORDS = CrashEvidence::MaxStackWords;
-static_assert(sizeof(Esp8266CrashDump) == (CRASH_STACK_WORDS + 10) * sizeof(uint32_t), "Esp8266CrashDump must fit safely into the defined memory range");
-
-static CrashEvidence g_crashDump;
-static bool g_crashTelemetryPending = false;
-static BootHealth g_bootHealth(platformCrashEvidenceStore());
-
-// Overrides the weak alias in crash_handler.c — runs before the reset.
-// Keep it minimal: only SDK primitive writes are safe here.
-extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint32_t stack_end)
-{
-    Esp8266CrashDump dump{};
-    dump.reason   = ri->reason;
-    dump.exccause = ri->exccause;
-    dump.epc1     = ri->epc1;
-    dump.epc2     = ri->epc2;
-    dump.epc3     = ri->epc3;
-    dump.excvaddr = ri->excvaddr;
-    dump.depc     = ri->depc;
-    dump.stackBase = stack;
-
-    // Check if the stack pointer is within valid ESP8266 DRAM bounds
-    if (stack >= 0x3FFE8000u && stack < 0x40000000u) {
-        dump.magic = Esp8266RtcCrashEvidenceStore::Magic;
-
-        uint32_t count = 0;
-        for (uint32_t addr = stack; addr < stack_end && count < CrashEvidence::MaxStackWords; addr += 4) {
-            dump.stackWords[count++] = *reinterpret_cast<const uint32_t*>(addr);
-        }
-        dump.stackCount = count;
-    } else {
-        // Stack pointer is out-of-bounds (Stack Overflow / Corruption)
-        dump.magic = Esp8266RtcCrashEvidenceStore::MagicOverflow;
-        dump.stackCount = 0; // Skip reading invalid memory to avoid nested exception
-    }
-
-    system_rtc_mem_write(Esp8266RtcCrashEvidenceStore::RtcSlot, &dump, sizeof(dump));
 }
-#else
-static CrashEvidence g_crashDump;
-static bool g_crashTelemetryPending = false;
-static BootHealth g_bootHealth(platformCrashEvidenceStore());
-#endif

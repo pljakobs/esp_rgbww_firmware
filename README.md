@@ -354,8 +354,8 @@ Boot
 ```
 
 Boot health is checked before network services start. Saved crash evidence is
-captured by a platform adapter (RTC memory on ESP8266) and reported once the
-network is available. Repeated unexpected reboots increment a
+captured by a platform adapter (RTC memory on ESP8266, flash coredump on ESP32)
+and reported once the network is available. Repeated unexpected reboots increment a
 crash-loop counter; after `CRASHLOOP_THRESHOLD` reboots the firmware switches to
 the other ROM, and after `CRASHLOOP_MAX_SWITCHES` switches it stops flipping and
 stays on the current ROM until a power-cycle, re-flash, or OTA. Staying up for

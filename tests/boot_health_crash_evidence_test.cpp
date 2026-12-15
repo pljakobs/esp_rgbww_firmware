@@ -1,16 +1,8 @@
 #include <boothealth.h>
-#include <cstdio>
-#include <cstdlib>
+#include "boot_health_test_support.h"
 
 namespace
 {
-void require(bool condition, const char* message)
-{
-	if(!condition) {
-		std::fprintf(stderr, "FAIL: %s\n", message);
-		std::exit(1);
-	}
-}
 
 class FakeCrashEvidenceStore : public ICrashEvidenceStore {
 public:
@@ -73,6 +65,24 @@ int main()
 		BootHealth bootHealth(store);
 		bootHealth.captureCrashEvidence();
 		require(!bootHealth.hasCrashEvidence(), "invalid/unreadable evidence treated as absent");
+	}
+
+	{
+		FakeCrashEvidenceStore store;
+		store.next.present = true;
+		store.next.coredump = true;
+		store.next.coredumpAddress = 0x3f6000;
+		store.next.coredumpSize = 0x8000;
+		BootHealth bootHealth(store);
+		bootHealth.captureCrashEvidence();
+		require(bootHealth.hasCrashEvidence(), "coredump evidence reported");
+		const auto& ev = bootHealth.crashEvidence();
+		require(ev.coredump, "coredump flag preserved");
+		require(ev.coredumpAddress == 0x3f6000, "coredump address preserved");
+		require(ev.coredumpSize == 0x8000, "coredump size preserved");
+		require(store.clearCount == 0, "capture does not clear store");
+		bootHealth.clearCrashEvidence();
+		require(store.clearCount == 1, "coredump clear delegates to store");
 	}
 
 	std::printf("PASS: boot health crash evidence interface reports store state\n");
