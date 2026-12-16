@@ -12,6 +12,26 @@
   covered lines; pages publication is unchanged (5.0/5.1 only). No
   configuration change.
 
+## 2026-12-16
+
+### Reliability
+
+- Saved crash dumps are now reported only after the pre-network syslog buffer
+  has drained. The report is paced and sent without interleaving normal log
+  lines, so stack-dump decoders receive the complete report. No configuration
+  change.
+
+### Internal
+
+- Moved Boot Health into the standalone `Components/BootHealth` library. The
+  platform-neutral core owns crash evidence, boot state, crash-loop decisions,
+  and report formatting; architecture adapters are selected by the build for
+  ESP8266 RTC memory, ESP32 flash coredumps, and Host. Reports are emitted
+  through application-owned line sinks instead of firmware headers or Sming
+  streams. Crash-report content, thresholds, switch budget, persisted state
+  layout, and healthy-boot behavior are unchanged; there is no user-visible or
+  configuration change.
+
 ## 2026-12-15
 
 ### Internal

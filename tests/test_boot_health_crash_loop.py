@@ -14,6 +14,7 @@ def test_boot_health_crash_loop_guard(tmp_path):
             "-Wextra",
             "-Werror",
             "-I" + str(ROOT / "include"),
+            "-I" + str(ROOT / "Components/BootHealth/include"),
             str(ROOT / "tests/boot_health_crash_loop_test.cpp"),
             "-o",
             str(executable),
