@@ -345,7 +345,7 @@ Boot
                      │    ├─ Set hostname (device_name, or "Lightinator_<chipid>")
                      │    ├─ Start network services (HTTP, WebSocket, event server)
                      │    ├─ Get IP → start mDNS, register controller, start MQTT (if enabled)
-                     │    ├─ Report any saved crash dump via syslog
+                     │    ├─ Drain pre-network syslog buffer, then report any saved crash dump
                      │    └─ Stop AP after short delay (1 s normal / 90 s new-connection)
                      │
                      └─ Failed / wrong password
@@ -353,13 +353,22 @@ Boot
                           └─ Scan for networks
 ```
 
-Boot health is checked before network services start. Saved crash evidence is
-captured by a platform adapter (RTC memory on ESP8266, flash coredump on ESP32)
-and reported once the network is available. Repeated unexpected reboots increment a
-crash-loop counter; after `CRASHLOOP_THRESHOLD` reboots the firmware switches to
-the other ROM, and after `CRASHLOOP_MAX_SWITCHES` switches it stops flipping and
-stays on the current ROM until a power-cycle, re-flash, or OTA. Staying up for
-`CRASHLOOP_HEALTHY_MS` clears the counters. These values are build-time
+Boot Health is a standalone library (`Components/BootHealth`) with a
+platform-neutral core and architecture-specific adapters selected by the build.
+Saved **Crash Evidence** is read and cleared through the library (RTC memory on
+ESP8266, flash coredump on ESP32, no-op on Host). The library formats crash
+reports and emits them through application-owned line sinks; the firmware routes
+those lines through its normal logger to Serial and UDP syslog. Reports are
+emitted only after the pre-network syslog buffer has drained, and are paced so
+other log lines cannot interleave with the dump. This preserves the line format
+used by existing stack-dump decoders.
+
+A **Crash Loop Guard** persists its **Boot State Store** in retained memory on
+targets (in-memory on Host). Repeated unexpected reboots increment a counter;
+after `CRASHLOOP_THRESHOLD` reboots the firmware switches to the other ROM, and
+after `CRASHLOOP_MAX_SWITCHES` switches it stops flipping and stays on the
+current ROM until a power-cycle, re-flash, or OTA. **Healthy Boot** marking after
+`CRASHLOOP_HEALTHY_MS` uptime clears the counters. These values are build-time
 constants; no runtime configuration is required.
 
 ### First-time setup steps

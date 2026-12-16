@@ -1,5 +1,7 @@
-#include <boothealth.h>
+#include <BootHealth/BootHealth.h>
 #include "boot_health_test_support.h"
+
+using namespace boothealth;
 
 namespace
 {
