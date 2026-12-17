@@ -1,7 +1,7 @@
 
 [submodule "RGBWWLed"]
 	path = Components/RGBWWLed
-	url = https://github.com/pljakobs/RGBWWled.git
+	url = git@github.com:pljakobs/RGBWWled.git
 	branch = origin/feature/fade
 
 [submodule "Components/Adafruit_INA219"]
