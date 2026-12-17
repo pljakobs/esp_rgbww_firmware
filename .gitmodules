@@ -10,4 +10,4 @@
 
 [submodule "Components/BootHealth"]
 	path = Components/BootHealth
-	url = https://github.com/pljakobs/BootHealth.git
+	url = git@github.com:pljakobs/BootHealth.git
