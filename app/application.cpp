@@ -171,29 +171,47 @@ extern "C" void __wrap_user_pre_init(void)
 
 static boothealth::CrashEvidence g_crashDump;
 static bool g_crashTelemetryPending = false;
-static boothealth::BootHealth g_bootHealth(boothealth::platformCrashEvidenceStore());
 
-// Application-owned line sink. BootHealth formats complete report lines; this adapter
-// keeps the existing logger route (debugStream/MultiOutputStream -> Serial and
-// UDP syslog) and severity mapping. The library never sees Sming streams.
+static boothealth::CrashStoreConfig crashStoreConfig()
+{
+	boothealth::CrashStoreConfig config{};
+	config.slot = CRASH_RTC_SLOT;
+	config.magic = CRASH_RTC_MAGIC;
+	config.overflowMagic = CRASH_RTC_MAGIC_OVERFLOW;
+	return config;
+}
+
+static boothealth::BootHealth g_bootHealth(boothealth::platformCrashEvidenceStore(crashStoreConfig()));
+
+// Application-owned line sink. BootHealth formats unprefixed report lines; this
+// adapter owns the application log prefix and routes via the existing logger
+// (debugStream/MultiOutputStream -> Serial and UDP syslog).
 class BootHealthReportSink final : public boothealth::IReportSink
 {
 public:
+	explicit BootHealthReportSink(const char* prefix = "Application::reportCrashDump: ") : prefix_(prefix)
+	{
+	}
+
 	void write(boothealth::Level level, const char* line) override
 	{
+		const char* msg = line ? line : "";
 		switch(level) {
 		case boothealth::Level::Error:
-			cdebug_e(APPLICATION, "%s", line);
+			cdebug_e(APPLICATION, "%s%s", prefix_, msg);
 			break;
 		case boothealth::Level::Warning:
-			cdebug_w(APPLICATION, "%s", line);
+			cdebug_w(APPLICATION, "%s%s", prefix_, msg);
 			break;
 		case boothealth::Level::Info:
 		default:
-			cdebug_i(APPLICATION, "%s", line);
+			cdebug_i(APPLICATION, "%s%s", prefix_, msg);
 			break;
 		}
 	}
+
+private:
+	const char* prefix_;
 };
 
 // ─── Crash-loop rollback guard ───────────────────────────────────────────────
@@ -214,8 +232,17 @@ public:
 //    until it is power-cycled, re-flashed, or OTA'd to a known-good build).
 //
 
-static boothealth::IBootStateStore& g_bootLoopStore = boothealth::platformBootStateStore();
-static boothealth::BootLoopGuard g_bootLoopGuard(g_bootLoopStore, CRASHLOOP_THRESHOLD, CRASHLOOP_MAX_SWITCHES);
+static boothealth::BootStateStoreConfig bootStateStoreConfig()
+{
+	boothealth::BootStateStoreConfig config{};
+	config.slot = CRASHLOOP_RTC_SLOT;
+	config.magic = CRASHLOOP_MAGIC;
+	return config;
+}
+
+static boothealth::IBootStateStore& g_bootLoopStore = boothealth::platformBootStateStore(bootStateStoreConfig());
+static boothealth::BootLoopGuard g_bootLoopGuard(g_bootLoopStore, CRASHLOOP_THRESHOLD, CRASHLOOP_MAX_SWITCHES,
+												 CRASHLOOP_MAGIC);
 
 Application app;
 
