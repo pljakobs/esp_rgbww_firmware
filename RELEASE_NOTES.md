@@ -12,6 +12,24 @@
   covered lines; pages publication is unchanged (5.0/5.1 only). No
   configuration change.
 
+### Reliability
+
+- Graceful application, firmware OTA, webapp-update and crash-loop partition-switch
+  restarts now go through BootHealth. They are persisted as deliberate before the
+  reboot, so the following boot does not count them as crashes. A failed crash-loop
+  partition selection rolls back the switch accounting and does not reboot.
+- Internal crash-loop and BootHealth messages now say “boot partition” rather than
+  “ROM”. The external `switch_rom` command and its API schema are unchanged. No
+  configuration change.
+
+### Internal
+
+- Added `BootPartition`, `IBootPartitionSelector` and `IRebooter` seams. Firmware
+  adapts the existing OTA partition API and `System.restart()`; BootHealth owns
+  the decision and restart policy but does not perform an OTA upgrade.
+- Added four Host-runnable BootHealth samples covering crash reports,
+  boot-partition management, OTA interaction and `BootLoopGuard`.
+
 ## 2026-12-16
 
 ### Reliability
