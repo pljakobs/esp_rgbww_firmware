@@ -1415,6 +1415,16 @@ The AP password defaults to `configesp` and should be changed before deployment.
 
 ## Building from Source
 
+### Firmware CI triggers
+
+The `firmwareBuild` workflow runs on pushes and pull requests targeting the
+`5.0/**`, `5.1/**` and `5.2/**` branches, plus manual dispatch. Pull-request
+builds run the host smoke test and the firmware build matrix; push builds
+additionally create CI provenance and release version tags and dispatch a
+schema update to the webapp repository. The 5.2 line currently covers
+`5.2/experimental` and builds ESP32/ESP32-C3 images; pages publication
+remains limited to the `5.0`/`5.1` lines.
+
 ### CI build container
 
 The container workflow and Dockerfile remain in this repository. Pushes to

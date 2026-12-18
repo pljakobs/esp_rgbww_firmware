@@ -1,5 +1,17 @@
 # Release Notes
 
+## 2026-12-18
+
+### CI
+
+- `firmwareBuild` now runs on pushes and pull requests against `5.2/**`
+  branches (currently `5.2/experimental`); the release metadata resolver
+  accepts the `5.2` line (ESP32/ESP32-C3, RGBWWLed 0.11.0) and its
+  `experimental` stage. Push builds on the 5.2 line create CI provenance and
+  release version tags and dispatch webapp schema updates like the other
+  covered lines; pages publication is unchanged (5.0/5.1 only). No
+  configuration change.
+
 ## 2026-10-14
 
 ### Reliability and discovery
