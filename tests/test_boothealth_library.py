@@ -14,6 +14,7 @@ def test_boothealth_library_host_suite(tmp_path):
             "-Wextra",
             "-Werror",
             "-I" + str(ROOT / "Components/BootHealth/include"),
+            str(ROOT / "Components/BootHealth/src/boot_health.cpp"),
             str(ROOT / "Components/BootHealth/src/crash_report.cpp"),
             str(ROOT / "Components/BootHealth/src/Arch/Host/crash_report_format.cpp"),
             str(ROOT / "Components/BootHealth/src/Arch/Host/crash_evidence_store.cpp"),

@@ -20,13 +20,17 @@ public:
 
 	void clear() override { ++clearCount; }
 };
+
+NullBootStateStore bootState;
+NullBootPartitionSelector partitions;
+NullRebooter rebooter;
 }
 
 int main()
 {
 	{
 		FakeCrashEvidenceStore store;
-		BootHealth bootHealth(store);
+		BootHealth bootHealth(store, bootState, partitions, rebooter);
 		bootHealth.captureCrashEvidence();
 		require(store.readCount == 1, "capture reads store once");
 		require(!bootHealth.hasCrashEvidence(), "no evidence by default");
@@ -47,7 +51,7 @@ int main()
 		store.next.stackCount = 2;
 		store.next.stackWords[0] = 0x11111111;
 		store.next.stackWords[1] = 0x22222222;
-		BootHealth bootHealth(store);
+		BootHealth bootHealth(store, bootState, partitions, rebooter);
 		bootHealth.captureCrashEvidence();
 		require(bootHealth.hasCrashEvidence(), "valid evidence reported");
 		const auto& ev = bootHealth.crashEvidence();
@@ -64,7 +68,7 @@ int main()
 		FakeCrashEvidenceStore store;
 		store.next.present = false;
 		store.next.reason = 99;
-		BootHealth bootHealth(store);
+		BootHealth bootHealth(store, bootState, partitions, rebooter);
 		bootHealth.captureCrashEvidence();
 		require(!bootHealth.hasCrashEvidence(), "invalid/unreadable evidence treated as absent");
 	}
@@ -75,7 +79,7 @@ int main()
 		store.next.coredump = true;
 		store.next.coredumpAddress = 0x3f6000;
 		store.next.coredumpSize = 0x8000;
-		BootHealth bootHealth(store);
+		BootHealth bootHealth(store, bootState, partitions, rebooter);
 		bootHealth.captureCrashEvidence();
 		require(bootHealth.hasCrashEvidence(), "coredump evidence reported");
 		const auto& ev = bootHealth.crashEvidence();

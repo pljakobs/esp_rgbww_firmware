@@ -45,7 +45,7 @@
 #if defined(ESP8266)
   #include <osapi.h>
 #endif
-#include <BootHealth/BootHealth.h>
+#include <boothealth_firmware.h>
 #if ARCH_HOST
 	#include <malloc_count.h>
 #endif
@@ -172,17 +172,6 @@ extern "C" void __wrap_user_pre_init(void)
 static boothealth::CrashEvidence g_crashDump;
 static bool g_crashTelemetryPending = false;
 
-static boothealth::CrashStoreConfig crashStoreConfig()
-{
-	boothealth::CrashStoreConfig config{};
-	config.slot = CRASH_RTC_SLOT;
-	config.magic = CRASH_RTC_MAGIC;
-	config.overflowMagic = CRASH_RTC_MAGIC_OVERFLOW;
-	return config;
-}
-
-static boothealth::BootHealth g_bootHealth(boothealth::platformCrashEvidenceStore(crashStoreConfig()));
-
 // Application-owned line sink. BootHealth formats unprefixed report lines; this
 // adapter owns the application log prefix and routes via the existing logger
 // (debugStream/MultiOutputStream -> Serial and UDP syslog).
@@ -213,33 +202,23 @@ private:
 
 // ─── Crash-loop rollback guard ───────────────────────────────────────────────
 // If the firmware crash-reboots repeatedly in quick succession we assume the
-// running ROM is broken and boot the other slot instead. The counters live in
-// memory that survives a reset (RTC on ESP8266/ESP32) but is cleared by a real
-// power-cycle, so pulling the plug always yields a clean slate.
+// running boot partition is broken and select the other partition instead. The
+// counters live in memory that survives a reset (RTC on ESP8266/ESP32) but is
+// cleared by a real power-cycle, so pulling the plug always yields a clean slate.
 //
-//  - CRASHLOOP_THRESHOLD consecutive unexpected reboots -> switch to the other ROM
-//    ("unexpected" = anything that isn't a deliberate software restart or a
-//    deep-sleep wake; reset-reason codes are too unreliable on the ESP8266 to
-//    tell a real crash apart from a hang/brown-out, so we count them all).
+//  - CRASHLOOP_THRESHOLD consecutive unexpected reboots -> switch to the other
+//    boot partition ("unexpected" = anything that isn't a deliberate software
+//    restart or a deep-sleep wake; reset-reason codes are too unreliable on the
+//    ESP8266 to tell a real crash apart from a hang/brown-out, so we count them all).
 //  - counters are cleared once the firmware has run for CRASHLOOP_HEALTHY_MS
 //    without rebooting (Application::markFirmwareHealthy), which is what enforces
 //    the "within x seconds" window.
 //  - at most CRASHLOOP_MAX_SWITCHES automatic switches per episode, so two broken
-//    ROMs don't ping-pong forever (the device then just keeps rebooting in place
-//    until it is power-cycled, re-flashed, or OTA'd to a known-good build).
+//    partitions don't ping-pong forever (the device then just keeps rebooting in
+//    place until it is power-cycled, re-flashed, or OTA'd to a known-good build).
 //
-
-
-static boothealth::BootStateStoreConfig bootStateStoreConfig()
-{
-	boothealth::BootStateStoreConfig config{};
-	config.slot = CRASHLOOP_RTC_SLOT;
-	config.magic = CRASHLOOP_MAGIC;
-	return config;
-}
-
-static boothealth::IBootStateStore& g_bootLoopStore = boothealth::platformBootStateStore(bootStateStoreConfig());
-static boothealth::BootLoopGuard g_bootLoopGuard(g_bootLoopStore, CRASHLOOP_THRESHOLD, CRASHLOOP_MAX_SWITCHES, CRASHLOOP_MAGIC);
+// The decision, accounting and restart policy live in BootHealth. Firmware only
+// supplies the boot-state/partition/reboot adapters and observes the decision.
 
 Application app;
 
@@ -795,8 +774,8 @@ void Application::init()
 	EVENT_QUEUE_MONITOR_START();
 	CALLBACK_TIMING_START();
 
-	// Once we've stayed up this long without crashing, declare the running ROM
-	// healthy and clear the crash-loop counters (enforces the "within x seconds" window).
+	// Once we've stayed up this long without crashing, declare the running boot
+	// partition healthy and clear the crash-loop counters (the "within x seconds" window).
 	_crashHealthyTimer.initializeMs(CRASHLOOP_HEALTHY_MS, TimerDelegate(&Application::markFirmwareHealthy, this)).startOnce();
 
 #ifdef ARCH_ESP8266
@@ -806,7 +785,7 @@ void Application::init()
 	if(rboot_get_last_boot_mode(&bootmode)) {
 		if(bootmode == MODE_TEMP_ROM) {
 			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "temp boot, rebooting after OTA" ANSI_COLOR_RESET);
-			System.restart();
+			firmwareBootHealth().requestRestart(boothealth::RestartReason::OtaComplete);
 		} else {
 			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "normal boot" ANSI_COLOR_RESET);
 		}
@@ -1300,67 +1279,56 @@ void Application::logRestart(){
 
 void Application::readCrashDump()
 {
-	g_bootHealth.captureCrashEvidence();
-	g_crashDump = g_bootHealth.crashEvidence();
+	auto& bootHealth = firmwareBootHealth();
+	bootHealth.captureCrashEvidence();
+	g_crashDump = bootHealth.crashEvidence();
 	g_crashTelemetryPending = g_crashDump.present;
-	g_bootHealth.clearCrashEvidence();
+	bootHealth.clearCrashEvidence();
 }
 
 void Application::checkCrashLoop()
 {
+	auto& bootHealth = firmwareBootHealth();
 	const uint32_t reason = (rtc_info != nullptr) ? rtc_info->reason : uint32_t(REASON_DEFAULT_RST);
 	const bool deliberate = (reason == REASON_SOFT_RESTART) || (reason == REASON_DEEP_SLEEP_AWAKE);
-	const auto decision = g_bootLoopGuard.evaluate(deliberate);
-	boothealth::BootLoopState bootState = decision.state;
+	const auto decision = bootHealth.evaluateBoot(deliberate);
 
 	cdebug_i(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_BLUE "crash-loop guard: boot reason=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " deliberate=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " loaded count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " magic=" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RESET,
-			reason, (unsigned)deliberate, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, bootState.switchCount, decision.reseeded ? "reseeded" : "ok");
+			reason, (unsigned)deliberate, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, decision.state.switchCount, decision.reseeded ? "reseeded" : "ok");
 
 	if(deliberate) {
 		return;
 	}
 
 	cdebug_w(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_YELLOW "crash-loop guard: unexpected reboot (reason " ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW ") count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
-			reason, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, bootState.switchCount);
+			reason, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, decision.state.switchCount);
 
 	if(decision.action == boothealth::BootLoopAction::Normal) {
 		return;
 	}
 
 	if(decision.action == boothealth::BootLoopAction::GiveUp) {
-		cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: switch budget (" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ") exhausted; both ROMs appear unstable. Staying put until power-cycle / re-flash / OTA." ANSI_COLOR_RESET,
+		cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: switch budget (" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ") exhausted; both boot partitions appear unstable. Staying put until power-cycle / re-flash / OTA." ANSI_COLOR_RESET,
 				(unsigned)CRASHLOOP_MAX_SWITCHES);
 		return;
 	}
 
-#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
-	auto before = ota.ota.getRunningPartition();
-	auto after = ota.ota.getNextBootPartition();
-	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED " crashes in a row -> switching ROM from " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " to " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " (switch #" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ")" ANSI_COLOR_RESET,
-			(unsigned)CRASHLOOP_THRESHOLD, before.name().c_str(), after.name().c_str(), bootState.switchCount);
-	if(ota.ota.setBootPartition(after)) {
-		System.restart(100);
-		return;
+	const auto before = bootHealth.currentPartition();
+	const auto after = bootHealth.nextPartition();
+	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED " crashes in a row -> switching boot partition from " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " to " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " (switch #" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ")" ANSI_COLOR_RESET,
+			(unsigned)CRASHLOOP_THRESHOLD, before.name, after.name, decision.state.switchCount);
+
+	if(bootHealth.requestRestart(boothealth::RestartReason::PartitionSwitch, 100) !=
+	   boothealth::RestartResult::Accepted) {
+		cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: partition selection failed, staying on current partition" ANSI_COLOR_RESET);
 	}
-	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: setBootPartition failed, staying on current ROM" ANSI_COLOR_RESET);
-	// Switch failed: undo the accounting so we can retry next crash.
-	if(bootState.switchCount > 0) {
-		bootState.switchCount--;
-	}
-	g_bootLoopStore.save(bootState);
-#else
-	(void)bootState;
-#endif
 }
 
 void Application::markFirmwareHealthy()
 {
-	boothealth::BootLoopState bootState = g_bootLoopStore.load();
-	if(bootState.magic == boothealth::BootLoopGuard::Magic && (bootState.bootCount != 0 || bootState.switchCount != 0)) {
-		cdebug_i(APPLICATION, "Application::markFirmwareHealthy: " ANSI_COLOR_GREEN "crash-loop guard: firmware stable for " ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " ms, clearing counters (was count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN ")" ANSI_COLOR_RESET,
-				(unsigned)CRASHLOOP_HEALTHY_MS, bootState.bootCount, bootState.switchCount);
-	}
-	g_bootLoopGuard.markHealthy();
+	cdebug_i(APPLICATION, "Application::markFirmwareHealthy: " ANSI_COLOR_GREEN "crash-loop guard: firmware stable for " ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " ms, clearing counters" ANSI_COLOR_RESET,
+			(unsigned)CRASHLOOP_HEALTHY_MS);
+	firmwareBootHealth().markHealthy();
 
 	// Firmware is stable: promote this boot's pre-migration snapshot into the
 	// retained history (lfs1). Crashed boots never get here, so their snapshots
@@ -1412,7 +1380,7 @@ void Application::restart()
 		return;
 	}
 
-	System.restart();
+	firmwareBootHealth().requestRestart(boothealth::RestartReason::UserRequest);
 }
 
 void Application::reset()
@@ -1476,10 +1444,10 @@ bool Application::delayedCMD(String cmd, int delay)
 	} else if(cmd.equals(F("mountfs"))) {
 		//
 	} else if(cmd.equals(F("switch_rom"))) {
-		wsBroadcast(F("notification"), F("Controller will switch to other rom"));
+		wsBroadcast(F("notification"), F("Controller will switch to the other boot partition"));
 		wsBroadcast(F("webapp_cmd"), F("reload"));
 		telemetryClient.log(F("delaycmd switch_rom"));
-		_systimer.initializeMs(delay, TimerDelegate(&Application::switchRom, this)).startOnce();
+		_systimer.initializeMs(delay, TimerDelegate(&Application::switchBootPartition, this)).startOnce();
 	} else if(cmd.equals(F("forget_controllers"))){
 		app.controllers->forgetControllers();
 		wsBroadcast(F("notification"), F("Controller list cleared"));
@@ -1578,16 +1546,14 @@ void Application::umountfs()
     }
     */
 }
-#if defined(ARCH_ESP8266) || defined(ESP32) || defined(ARCH_HOST)
-void Application::switchRom()
+void Application::switchBootPartition()
 {
-	//ToDo - rewrite to use ota.getRunningPartition() and ota.getNextBootPartition()
-	cdebug_i(APPLICATION, "Application::switchRom: " ANSI_COLOR_BLUE "Application::switchRom" ANSI_COLOR_RESET);
-	app.ota.doSwitch();
+	cdebug_i(APPLICATION, "Application::switchBootPartition: " ANSI_COLOR_BLUE "requesting boot partition switch" ANSI_COLOR_RESET);
+	if(firmwareBootHealth().requestRestart(boothealth::RestartReason::PartitionSwitch) !=
+	   boothealth::RestartResult::Accepted) {
+		cdebug_e(APPLICATION, "Application::switchBootPartition: " ANSI_COLOR_RED "partition selection failed" ANSI_COLOR_RESET);
+	}
 }
-#else
-void Application::switchRom(){}
-#endif
 
 int Application::getRomSlot()
 {
@@ -1824,7 +1790,7 @@ void Application::pollResetButton()
 
         // 30 ticks * 100ms = 3000ms (3 seconds)
 		if (_clearHoldCounter >= 30) {
-            cdebug_w(APPLICATION, "Application::pollResetButton: " ANSI_COLOR_YELLOW "Emergency ROM Switch triggered via Reset Pin!" ANSI_COLOR_RESET);
+            cdebug_w(APPLICATION, "Application::pollResetButton: " ANSI_COLOR_YELLOW "Emergency boot partition switch triggered via Reset Pin!" ANSI_COLOR_RESET);
 
             // Reset counter to prevent multiple triggers (though we reboot anyway)
 			_clearHoldCounter = 0;
@@ -1835,8 +1801,9 @@ void Application::pollResetButton()
                 delay(250);
             }
 
-            switchRom();
-            delayedCMD(F("restart"),1000);
+            // BootHealth selects the other partition and performs the deliberate
+            // restart; no second delayed restart is needed.
+            switchBootPartition();
         }
     } else {
         // Button released, reset counter

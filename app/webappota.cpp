@@ -11,6 +11,7 @@
 #include <webappota.h>
 #include <CallbackTiming.h>
 #include <application.h>
+#include <boothealth_firmware.h>
 #include <ArduinoJson.h>
 #include <FileSystem.h>
 #include <Crypto/Md5.h>
@@ -773,7 +774,8 @@ bool WebappOta::activateStaging()
     cdebug_i(WEBAPPOTA, "WebappOta::activateStaging: " ANSI_COLOR_BLUE "skipping reboot on host" ANSI_COLOR_RESET);
 #else
     cdebug_i(WEBAPPOTA, "WebappOta::activateStaging: " ANSI_COLOR_BLUE "webapp update complete; rebooting in 5 seconds to activate version " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RESET, _pendingVersion.c_str());
-    System.restart(5000); // Allow the terminal status to reach the frontend before reboot
+    // Allow the terminal status to reach the frontend before the deliberate reboot.
+    firmwareBootHealth().requestRestart(boothealth::RestartReason::OtaComplete, 5000);
 #endif
 
     return true;

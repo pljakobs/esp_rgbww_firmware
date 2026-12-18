@@ -73,10 +73,19 @@ public:
     inline bool isProccessing() { 
         return status == OTASTATUS::OTA_PROCESSING; 
     };
-    Storage::Partition getRomPartition() { 
+    Storage::Partition getCurrentBootPartition() {
         return ota.getRunningPartition();
     }
-    Storage::Partition getSpiffsPartition() { 
+    Storage::Partition getNextBootPartition() {
+        return ota.getNextBootPartition();
+    }
+    bool selectNextBootPartition(const Storage::Partition& partition) {
+        return ota.setBootPartition(partition);
+    }
+    Storage::Partition getRomPartition() {
+        return getCurrentBootPartition();
+    }
+    Storage::Partition getSpiffsPartition() {
         return findSpiffsPartition(ota.getBootPartition());
     }
 
@@ -113,7 +122,6 @@ protected:
     void reset();
     void beforeOTA();
     void afterOTA();
-    void doSwitch();
     void saveStatus(OTASTATUS newStatus);
     OTASTATUS loadStatus();
     Storage::Partition findSpiffsPartition(Storage::Partition appPart);
