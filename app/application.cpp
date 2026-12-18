@@ -40,21 +40,20 @@
 #include <CallbackTiming.h>
 #ifdef ARCH_ESP32
 #include <driver/gpio.h>
-#include <esp_core_dump.h>
-#include <esp_partition.h>
+#include <esp_attr.h>
 #endif
 #if defined(ESP8266)
-  #include <osapi.h>
+#include <osapi.h>
 #endif
+#include <BootHealth/BootHealth.h>
 #if ARCH_HOST
-	#include <malloc_count.h>
+#include <malloc_count.h>
 #endif
 #if defined(ARCH_ESP8266) && defined(APP_UMM_HEAP)
 extern "C" {
 #include <umm_malloc_cfg.h>
 }
 #endif
-
 
 #ifdef RSYSLOG
 #ifndef SMING_RELEASE
@@ -124,15 +123,16 @@ static void onOsMessage(OsMessage& msg)
 #ifdef ARCH_ESP8266
 extern "C" {
 
-	uint32_t __stack_chk_guard = 0x00000a0d; // Canary reference value
+uint32_t __stack_chk_guard = 0x00000a0d; // Canary reference value
 
-	void __attribute__((noreturn)) __stack_chk_fail(void) {
-	    // Custom stack overflow handling
-	    os_printf("FATAL: Stack protection canary check failed!\n");
-	    system_restart();
-	    while (1) {} // Hold until hardware WDT triggers if reset fails
-	}
-
+void __attribute__((noreturn)) __stack_chk_fail(void)
+{
+	// Custom stack overflow handling
+	os_printf("FATAL: Stack protection canary check failed!\n");
+	system_restart();
+	while(1) {
+	} // Hold until hardware WDT triggers if reset fails
+}
 }
 #endif
 
@@ -167,74 +167,52 @@ extern "C" void __wrap_user_pre_init(void)
 	extern void __real_user_pre_init(void);
 	__real_user_pre_init();
 }
-
 #endif // ARCH_ESP8266
 
-#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
-// ─── Crash-dump capture ──────────────────────────────────────────────────────
-// ESP8266: captured by custom_crash_callback into RTC user memory (below).
-// ESP32:   the IDF panic handler writes an ELF core dump to the "coredump"
-//          partition; readCrashDump() condenses its summary into this struct.
-//
-// ESP8266 RTC user area: slots 64-127, each 4 bytes → 256 bytes total.
-// RTC user area: slots 64-127, each 4 bytes → 256 bytes total.
-// Layout: magic(4) + reason(4) + exccause(4) + epc1(4) + epc2(4) + epc3(4)
-//         + excvaddr(4) + depc(4) + stackBase(4) + stackCount(4)
-//         + stackWords[53](212) = 256 bytes exactly
-// Output format is compatible with Sming decode-stacktrace.py.
-
-
-struct CrashDump {
-	uint32_t magic;
-	uint32_t reason;
-	uint32_t exccause;
-	uint32_t epc1, epc2, epc3;
-	uint32_t excvaddr, depc;
-	uint32_t stackBase;
-	uint32_t stackCount;
-	uint32_t stackWords[CRASH_STACK_WORDS];
-};
-static_assert(sizeof(CrashDump) == (CRASH_STACK_WORDS + CRASH_METADATA_WORDS) * sizeof(uint32_t), "CrashDump must fit safely into the defined memory range");
-
-static CrashDump g_crashDump;
-static bool g_crashDumpValid = false;
+static boothealth::CrashEvidence g_crashDump;
 static bool g_crashTelemetryPending = false;
-#endif
 
-#ifdef ARCH_ESP8266
-// Overrides the weak alias in crash_handler.c — runs before the reset.
-// Keep it minimal: only SDK primitive writes are safe here.
-extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint32_t stack_end)
+static boothealth::CrashStoreConfig crashStoreConfig()
 {
-    CrashDump dump{};
-    dump.reason   = ri->reason;
-    dump.exccause = ri->exccause;
-    dump.epc1     = ri->epc1;
-    dump.epc2     = ri->epc2;
-    dump.epc3     = ri->epc3;
-    dump.excvaddr = ri->excvaddr;
-    dump.depc     = ri->depc;
-    dump.stackBase = stack;
-
-    // Check if the stack pointer is within valid ESP8266 DRAM bounds
-    if (stack >= 0x3FFE8000u && stack < 0x40000000u) {
-        dump.magic = CRASH_RTC_MAGIC;
-
-        uint32_t count = 0;
-        for (uint32_t addr = stack; addr < stack_end && count < CRASH_STACK_WORDS; addr += 4) {
-            dump.stackWords[count++] = *reinterpret_cast<const uint32_t*>(addr);
-        }
-        dump.stackCount = count;
-    } else {
-        // Stack pointer is out-of-bounds (Stack Overflow / Corruption)
-        dump.magic = CRASH_RTC_MAGIC_OVERFLOW;
-        dump.stackCount = 0; // Skip reading invalid memory to avoid nested exception
-    }
-
-    system_rtc_mem_write(CRASH_RTC_SLOT, &dump, sizeof(dump));
+	boothealth::CrashStoreConfig config{};
+	config.slot = CRASH_RTC_SLOT;
+	config.magic = CRASH_RTC_MAGIC;
+	config.overflowMagic = CRASH_RTC_MAGIC_OVERFLOW;
+	return config;
 }
 
-#endif // ARCH_ESP8266
+static boothealth::BootHealth g_bootHealth(boothealth::platformCrashEvidenceStore(crashStoreConfig()));
+
+// Application-owned line sink. BootHealth formats unprefixed report lines; this
+// adapter owns the application log prefix and routes via the existing logger
+// (debugStream/MultiOutputStream -> Serial and UDP syslog).
+class BootHealthReportSink final : public boothealth::IReportSink
+{
+public:
+	explicit BootHealthReportSink(const char* prefix = "Application::reportCrashDump: ") : prefix_(prefix)
+	{
+	}
+
+	void write(boothealth::Level level, const char* line) override
+	{
+		const char* msg = line ? line : "";
+		switch(level) {
+		case boothealth::Level::Error:
+			cdebug_e(APPLICATION, "%s%s", prefix_, msg);
+			break;
+		case boothealth::Level::Warning:
+			cdebug_w(APPLICATION, "%s%s", prefix_, msg);
+			break;
+		case boothealth::Level::Info:
+		default:
+			cdebug_i(APPLICATION, "%s%s", prefix_, msg);
+			break;
+		}
+	}
+
+private:
+	const char* prefix_;
+};
 
 // ─── Crash-loop rollback guard ───────────────────────────────────────────────
 // If the firmware crash-reboots repeatedly in quick succession we assume the
@@ -254,51 +232,17 @@ extern "C" void custom_crash_callback(struct rst_info* ri, uint32_t stack, uint3
 //    until it is power-cycled, re-flashed, or OTA'd to a known-good build).
 //
 
+static boothealth::BootStateStoreConfig bootStateStoreConfig()
+{
+	boothealth::BootStateStoreConfig config{};
+	config.slot = CRASHLOOP_RTC_SLOT;
+	config.magic = CRASHLOOP_MAGIC;
+	return config;
+}
 
-struct CrashLoopGuard {
-	uint32_t magic;
-	uint16_t bootCount;   // consecutive unexpected reboots (not a deliberate restart)
-	uint16_t switchCount; // automatic ROM switches this episode
-};
-
-#if defined(ARCH_ESP8266)
-// RTC user memory blocks: the crash dump uses 64-127 and rboot uses 64, so the
-// upper half (128-191) of the 512-byte user area is free for the guard.
-static CrashLoopGuard loadCrashGuard()
-{
-	CrashLoopGuard g{};
-	system_rtc_mem_read(CRASHLOOP_RTC_SLOT, &g, sizeof(g));
-	return g;
-}
-static void saveCrashGuard(const CrashLoopGuard& g)
-{
-	system_rtc_mem_write(CRASHLOOP_RTC_SLOT, &g, sizeof(g));
-}
-#elif defined(ARCH_ESP32)
-#include <esp_attr.h>
-// RTC slow memory: retained across software/watchdog/panic resets, but holds
-// garbage after a power-on/brown-out (hence the magic check below).
-static RTC_NOINIT_ATTR CrashLoopGuard rtcCrashGuard;
-static CrashLoopGuard loadCrashGuard()
-{
-	return rtcCrashGuard;
-}
-static void saveCrashGuard(const CrashLoopGuard& g)
-{
-	rtcCrashGuard = g;
-}
-#else
-// Host / other: no persistence across resets (fine for emulator testing).
-static CrashLoopGuard hostCrashGuard{};
-static CrashLoopGuard loadCrashGuard()
-{
-	return hostCrashGuard;
-}
-static void saveCrashGuard(const CrashLoopGuard& g)
-{
-	hostCrashGuard = g;
-}
-#endif
+static boothealth::IBootStateStore& g_bootLoopStore = boothealth::platformBootStateStore(bootStateStoreConfig());
+static boothealth::BootLoopGuard g_bootLoopGuard(g_bootLoopStore, CRASHLOOP_THRESHOLD, CRASHLOOP_MAX_SWITCHES,
+												 CRASHLOOP_MAGIC);
 
 Application app;
 
@@ -311,35 +255,36 @@ size_t debugStreamOutputCallback(const char* buffer, unsigned int length)
 }
 #endif
 
-
 #ifdef ARCH_HOST
 // Prevent the compiler from inlining so the symbol remains in the binary
-extern "C" __attribute__((noinline)) void allocateHeapHog(size_t take) {
-    static uint8_t* heapHog = nullptr;
-    heapHog = static_cast<uint8_t*>(malloc(take));
-    asm volatile("" : : "g"(heapHog) : "memory");
-    if (heapHog) {
-        memset(heapHog, 0xA5, take);
-        asm volatile("" : : : "memory");
-    }
+extern "C" __attribute__((noinline)) void allocateHeapHog(size_t take)
+{
+	static uint8_t* heapHog = nullptr;
+	heapHog = static_cast<uint8_t*>(malloc(take));
+	asm volatile("" : : "g"(heapHog) : "memory");
+	if(heapHog) {
+		memset(heapHog, 0xA5, take);
+		asm volatile("" : : : "memory");
+	}
 }
 
 #endif
 
 void onReady()
 {
-	#ifdef ARCH_HOST
+#ifdef ARCH_HOST
 	cdebug_i(APPLICATION, "onReady: Host heap is not capped to the ESP8266 allocation budget; free heap: %u",
 			 unsigned(system_get_free_heap_size()));
-	#endif
+#endif
 	//System.setCpuFrequencye(CF_160MHz);
 	cdebug_i(APPLICATION, "onReady: " ANSI_COLOR_BLUE "getting reset info from rtc" ANSI_COLOR_RESET);
 	app.rtc_info = system_get_rst_info();
-	cdebug_i(APPLICATION, "onReady: " ANSI_COLOR_BLUE "Reboot reason: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE ", exccause: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, app.rtc_info->reason, app.rtc_info->exccause);
+	cdebug_i(APPLICATION,
+			 "onReady: " ANSI_COLOR_BLUE "Reboot reason: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE
+			 ", exccause: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+			 app.rtc_info->reason, app.rtc_info->exccause);
 
-#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
 	app.readCrashDump();
-#endif
 #ifdef ARCH_ESP8266
 #ifndef SMING_RELEASE
 	osMessageInterceptor.begin(onOsMessage);
@@ -351,10 +296,11 @@ void onReady()
 	app.checkCrashLoop();
 
 #ifdef ARCH_ESP32
-	esp_wifi_set_ps (WIFI_PS_NONE);
+	esp_wifi_set_ps(WIFI_PS_NONE);
 #endif
 #if !(defined SMING_RELEASE) && (defined RSYSLOG)
-	Serial.systemDebugOutput(false); // disable direct Serial hook; output now goes through debugStreamOutputCallback only
+	Serial.systemDebugOutput(
+		false); // disable direct Serial hook; output now goes through debugStreamOutputCallback only
 	auto oldCallback = m_setPuts(&debugStreamOutputCallback);
 	debugStream.addStream(&Serial, false);
 	debugStream.addStream(&app.udpSyslogStream, false);
@@ -369,12 +315,12 @@ void onReady()
 }
 
 // Sming Framework INIT method - called during boot
-void init(){
-
-	// use the JTAG-USB serial for debug output if available
-	#ifdef UART_ID_SERIAL_USB_JTAG
-        //Serial.setPort(UART_ID_SERIAL_USB_JTAG);
-    #endif
+void init()
+{
+// use the JTAG-USB serial for debug output if available
+#ifdef UART_ID_SERIAL_USB_JTAG
+	//Serial.setPort(UART_ID_SERIAL_USB_JTAG);
+#endif
 	Serial.begin(SERIAL_BAUD_RATE);
 
 	Serial.systemDebugOutput(true);
@@ -385,7 +331,9 @@ void init(){
 	Serial.systemDebugOutput(true);
 
 	// System.setCpuFrequency(CpuCycleClockFast::cpuFrequency());
-	cdebug_i(APPLICATION, "init: " ANSI_COLOR_BLUE "Available heap: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "\r\n" ANSI_COLOR_RESET, app.getFreeHeapSize());
+	cdebug_i(APPLICATION,
+			 "init: " ANSI_COLOR_BLUE "Available heap: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "\r\n" ANSI_COLOR_RESET,
+			 app.getFreeHeapSize());
 	cdebug_i(APPLICATION, "init: " ANSI_COLOR_BLUE "===starting cpu profiling===" ANSI_COLOR_RESET);
 	onReady(); // this is just in preparation for cpu profiling
 }
@@ -395,8 +343,7 @@ int32_t getVersion(IDataSourceStream& input)
 	JSON::VersionListener listener;
 	JSON::StaticStreamingParser<128> parser(&listener);
 	auto status = parser.parse(input);
-	if (listener.hasVersion())
-	{
+	if(listener.hasVersion()) {
 		input.seekFrom(0, SeekOrigin::Start); // rewind to leave the stream in the same state
 		return listener.getVersion();
 	}
@@ -417,11 +364,10 @@ Application::~Application()
 void Application::uptimeCounter()
 {
 	++_uptimeSeconds;
-	if (+_uptimeSeconds % 600 < 10) { // every 10 minutes
+	if(+_uptimeSeconds % 600 < 10) { // every 10 minutes
 		_minimumHeap10min = system_get_free_heap_size();
 		_HeapLowErr10min = 0;
 	}
-
 }
 
 void Application::checkRam()
@@ -441,8 +387,11 @@ void Application::checkRam()
 			}
 			frag = freeHeap > 0 ? 100 - unsigned((uint64_t)maxBlock * 100 / freeHeap) : 0;
 		}
-		cdebug_i(APPLICATION, "Application::checkRam: " ANSI_COLOR_BLUE "Free heap: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE ", max block: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " (min " ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE "), frag: " ANSI_COLOR_CYAN "%u%%" ANSI_COLOR_BLUE ", uptime: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
-				(unsigned)freeHeap, (unsigned)maxBlock, (unsigned)_minMaxFreeBlock, frag, (unsigned)(millis() / 1000));
+		cdebug_i(APPLICATION,
+				 "Application::checkRam: " ANSI_COLOR_BLUE "Free heap: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE
+				 ", max block: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " (min " ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE
+				 "), frag: " ANSI_COLOR_CYAN "%u%%" ANSI_COLOR_BLUE ", uptime: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
+				 (unsigned)freeHeap, (unsigned)maxBlock, (unsigned)_minMaxFreeBlock, frag, (unsigned)(millis() / 1000));
 		if(!webserver.hasRuntimeInfoSubscribers()) {
 			return;
 		}
@@ -452,9 +401,9 @@ void Application::checkRam()
 			CALLBACK_TIMING_SCOPE(jsonTiming, RuntimeJson);
 			auto& codec = rpcCodec();
 			Jsonrpc::Root root(codec.db());
-			if(auto update = root.update()){
+			if(auto update = root.update()) {
 				auto runtimeInfo = update.toRuntimeInfo();
-				runtimeInfo.setUptime(_uptimeSeconds );
+				runtimeInfo.setUptime(_uptimeSeconds);
 				runtimeInfo.setHeapFree(freeHeap);
 				runtimeInfo.setMinfreeHeapRuntime(_minimumHeapUptime);
 				runtimeInfo.setMinfreeHeap10min(_minimumHeap10min);
@@ -464,17 +413,18 @@ void Application::checkRam()
 				runtimeInfo.setFragmentation(frag);
 				runtimeInfo.setActiveConnections(webserver.getWebsocketConnectionCount());
 			}
-			rendered = codec.render({0, JsonRPC::Message::Kind::notification, F("runtime_info")},
-									root.asRuntimeInfo(), runtimeNotification);
+			rendered = codec.render({0, JsonRPC::Message::Kind::notification, F("runtime_info")}, root.asRuntimeInfo(),
+									runtimeNotification);
 		}
 		if(rendered) {
-			cdebug_i(APPLICATION, "Application::checkRam: " ANSI_COLOR_GREEN "runtime info rendered successfully" ANSI_COLOR_RESET);
+			cdebug_i(APPLICATION,
+					 "Application::checkRam: " ANSI_COLOR_GREEN "runtime info rendered successfully" ANSI_COLOR_RESET);
 			CALLBACK_TIMING_SCOPE(enqueueTiming, RuntimeEnqueue);
 			webserver.wsSendRuntimeInfo(runtimeNotification.c_str(), runtimeNotification.length());
 		} else {
-			cdebug_e(APPLICATION, "Application::checkRam: " ANSI_COLOR_RED "runtime info render failed, skipping tick" ANSI_COLOR_RESET);
+			cdebug_e(APPLICATION, "Application::checkRam: " ANSI_COLOR_RED
+								  "runtime info render failed, skipping tick" ANSI_COLOR_RESET);
 		}
-
 	}
 }
 
@@ -514,41 +464,35 @@ void Application::sendTelemetry()
 			telemetry.reboot.setEpc3(app.rtc_info->epc3);
 			telemetry.reboot.setExcvaddr(app.rtc_info->excvaddr);
 			telemetry.reboot.setDepc(app.rtc_info->depc);
-				#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
+#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
 			telemetry.reboot.stackWords.clear();
 			telemetry.reboot.resetStackBase();
 			telemetry.reboot.resetStackCount();
 			if(g_crashTelemetryPending) {
-				#ifdef ARCH_ESP32
-				// rst_info carries no exception registers on ESP32; use the core dump instead.
-				telemetry.reboot.setExccause(g_crashDump.exccause);
-				telemetry.reboot.setEpc1(g_crashDump.epc1);
-				telemetry.reboot.setEpc2(g_crashDump.epc2);
-				telemetry.reboot.setEpc3(g_crashDump.epc3);
-				telemetry.reboot.setExcvaddr(g_crashDump.excvaddr);
-				telemetry.reboot.setDepc(g_crashDump.depc);
-				#endif
-				const uint32_t stackCount = g_crashDump.stackCount > CRASH_STACK_WORDS ? CRASH_STACK_WORDS : g_crashDump.stackCount;
+				const uint32_t stackCount = g_crashDump.stackCount > boothealth::CrashEvidence::MaxStackWords
+												? boothealth::CrashEvidence::MaxStackWords
+												: g_crashDump.stackCount;
 				telemetry.reboot.setStackBase(g_crashDump.stackBase);
 				telemetry.reboot.setStackCount(stackCount);
 				for(uint32_t i = 0; i < stackCount; ++i) {
 					telemetry.reboot.stackWords.addItem(g_crashDump.stackWords[i]);
 				}
 			}
-				#endif
+#endif
 			telemetry.mDNS.setReceived(_mDNS_received);
 			telemetry.mDNS.setReplies(_mDNS_replies);
 		}
 		String telemetryPayload;
 		if(!codec.renderPayload(root.asTelemetryParams(), telemetryPayload)) {
-			cdebug_e(APPLICATION, "Application::sendTelemetry: " ANSI_COLOR_RED "checkRam: telemetry render failed, skipping tick" ANSI_COLOR_RESET);
+			cdebug_e(APPLICATION, "Application::sendTelemetry: " ANSI_COLOR_RED
+								  "checkRam: telemetry render failed, skipping tick" ANSI_COLOR_RESET);
 			return;
 		}
 
 		const bool published = telemetryClient.stat(telemetryPayload);
-		if (!published)
-		{
-			cdebug_i(APPLICATION, "Application::sendTelemetry: " ANSI_COLOR_BLUE "Failed to publish monitor data to telemetry MQTT" ANSI_COLOR_RESET);
+		if(!published) {
+			cdebug_i(APPLICATION, "Application::sendTelemetry: " ANSI_COLOR_BLUE
+								  "Failed to publish monitor data to telemetry MQTT" ANSI_COLOR_RESET);
 			/*
 			if (!telemetryClient.isRunning()){
 				debug_i(ANSI_COLOR_BLUE "restarting telemetry MQTT client" ANSI_COLOR_RESET);
@@ -556,27 +500,33 @@ void Application::sendTelemetry()
 			}
 			*/
 		} else {
-				#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
+#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
 			g_crashTelemetryPending = false;
-				#endif
+#endif
 		}
 	}
 
-	if (app.rtc_info->reason!= 0 && !_reboot_reported){
-		cdebug_i(APPLICATION, "Application::sendTelemetry: " ANSI_COLOR_BLUE "Reboot reason: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE ", exccause: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, app.rtc_info->reason, app.rtc_info->exccause);
-		_reboot_reported=true;
+	if(app.rtc_info->reason != 0 && !_reboot_reported) {
+		cdebug_i(APPLICATION,
+				 "Application::sendTelemetry: " ANSI_COLOR_BLUE "Reboot reason: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE
+				 ", exccause: " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+				 app.rtc_info->reason, app.rtc_info->exccause);
+		_reboot_reported = true;
 		AppConfig::Network::Telemetry telemetryCfg(*cfg);
-		auto reboots=telemetryCfg.getNumReboots();
-		if(auto telemetryUpdate = telemetryCfg.update()){
-			telemetryUpdate.setNumReboots(reboots+1);
+		auto reboots = telemetryCfg.getNumReboots();
+		if(auto telemetryUpdate = telemetryCfg.update()) {
+			telemetryUpdate.setNumReboots(reboots + 1);
 		}
 	}
 }
 
-size_t Application::getFreeHeapSize(){
+size_t Application::getFreeHeapSize()
+{
 	size_t fh = system_get_free_heap_size();
-	if (fh<_minimumHeapUptime ) _minimumHeapUptime=fh;
-	if (fh<_minimumHeap10min) _minimumHeap10min=fh;
+	if(fh < _minimumHeapUptime)
+		_minimumHeapUptime = fh;
+	if(fh < _minimumHeap10min)
+		_minimumHeap10min = fh;
 
 	return fh;
 }
@@ -612,15 +562,14 @@ size_t Application::getMaxFreeBlockSize()
 #endif
 }
 
-bool Application::checkHeap( uint32_t minHeap)
+bool Application::checkHeap(uint32_t minHeap)
 {
 	uint32_t fh = getFreeHeapSize();
-	if (fh<6000)
-	{
+	if(fh < 6000) {
 		// minimize heap usage by increasing the minHeap threshold when we're critical anyway. This should preserve some heap for receive packet buffers and thus improve stability
-		minHeap=minHeap*1.5;
+		minHeap = minHeap * 1.5;
 	}
-	if(fh<minHeap){
+	if(fh < minHeap) {
 		_HeapLowErrUptime++;
 		_HeapLowErr10min++;
 		return false;
@@ -665,7 +614,7 @@ bool isGzipFile(const String& path)
 	}
 	uint8_t header[2]{};
 	const bool valid = file.readBytes(reinterpret_cast<char*>(header), sizeof(header)) == sizeof(header) &&
-		header[0] == 0x1f && header[1] == 0x8b;
+					   header[0] == 0x1f && header[1] == 0x8b;
 	file.close();
 	return valid;
 }
@@ -705,11 +654,15 @@ void migrateWebappStore()
 
 	DynamicJsonDocument doc(content.length() * 2);
 	if(doc.capacity() == 0) {
-		cdebug_e(APPLICATION, "migrateWebappStore: " ANSI_COLOR_RED "out of memory, leaving %s untouched" ANSI_COLOR_RESET, rootPath.c_str());
+		cdebug_e(APPLICATION,
+				 "migrateWebappStore: " ANSI_COLOR_RED "out of memory, leaving %s untouched" ANSI_COLOR_RESET,
+				 rootPath.c_str());
 		return;
 	}
 	if(deserializeJson(doc, content)) {
-		cdebug_e(APPLICATION, "migrateWebappStore: " ANSI_COLOR_RED "cannot parse %s, leaving it to ConfigDB" ANSI_COLOR_RESET, rootPath.c_str());
+		cdebug_e(APPLICATION,
+				 "migrateWebappStore: " ANSI_COLOR_RED "cannot parse %s, leaving it to ConfigDB" ANSI_COLOR_RESET,
+				 rootPath.c_str());
 		return;
 	}
 	content = nullptr;
@@ -718,7 +671,10 @@ void migrateWebappStore()
 	if(webapp.is<JsonObject>()) {
 		String webappJson;
 		if(serializeJson(webapp, webappJson) == 0 || fileSetContent(F(configDB_PATH "/webapp.json"), webappJson) < 0) {
-			cdebug_e(APPLICATION, "migrateWebappStore: " ANSI_COLOR_RED "failed to write webapp.json, leaving %s untouched" ANSI_COLOR_RESET, rootPath.c_str());
+			cdebug_e(APPLICATION,
+					 "migrateWebappStore: " ANSI_COLOR_RED
+					 "failed to write webapp.json, leaving %s untouched" ANSI_COLOR_RESET,
+					 rootPath.c_str());
 			return;
 		}
 	}
@@ -727,7 +683,8 @@ void migrateWebappStore()
 	String rootJson;
 	serializeJson(doc, rootJson);
 	fileSetContent(rootPath, rootJson);
-	cdebug_i(APPLICATION, "migrateWebappStore: " ANSI_COLOR_BLUE "moved webapp section to its own store" ANSI_COLOR_RESET);
+	cdebug_i(APPLICATION,
+			 "migrateWebappStore: " ANSI_COLOR_BLUE "moved webapp section to its own store" ANSI_COLOR_RESET);
 }
 
 /*
@@ -774,7 +731,10 @@ bool migrateLegacyHaMqttConfig()
 			// network.json is gone, so neither a legacy key nor a corrupt
 			// file can reach ConfigDB; the intact backup is retried next
 			// boot while this boot runs on defaults.
-			cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot restore %s, retrying next boot" ANSI_COLOR_RESET, backupPath.c_str());
+			cdebug_e(APPLICATION,
+					 "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED
+					 "cannot restore %s, retrying next boot" ANSI_COLOR_RESET,
+					 backupPath.c_str());
 			return false;
 		}
 		content = fileGetContent(networkPath);
@@ -790,17 +750,23 @@ bool migrateLegacyHaMqttConfig()
 	if(fileRename(networkPath, backupPath) < 0) {
 		// Filesystem refuses even a rename; a ConfigDB reset is then just
 		// as unlikely to persist, so leave the store untouched on disk.
-		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot park %s, filesystem not writable?" ANSI_COLOR_RESET, networkPath.c_str());
+		cdebug_e(APPLICATION,
+				 "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED
+				 "cannot park %s, filesystem not writable?" ANSI_COLOR_RESET,
+				 networkPath.c_str());
 		return false;
 	}
 
 	DynamicJsonDocument doc(content.length() * 2);
 	if(doc.capacity() == 0) {
-		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "out of memory, retrying next boot" ANSI_COLOR_RESET);
+		cdebug_e(APPLICATION,
+				 "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "out of memory, retrying next boot" ANSI_COLOR_RESET);
 		return false;
 	}
 	if(deserializeJson(doc, content)) {
-		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot parse %s, original kept at %s" ANSI_COLOR_RESET, networkPath.c_str(), backupPath.c_str());
+		cdebug_e(APPLICATION,
+				 "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "cannot parse %s, original kept at %s" ANSI_COLOR_RESET,
+				 networkPath.c_str(), backupPath.c_str());
 		return false;
 	}
 	content = nullptr;
@@ -815,45 +781,66 @@ bool migrateLegacyHaMqttConfig()
 	// Guard against String running out of memory mid-serialization: a
 	// truncated document would otherwise replace the only intact store.
 	if(serializeJson(doc, networkJson) != expectedLength || networkJson.length() != expectedLength) {
-		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "serialization truncated, retrying next boot" ANSI_COLOR_RESET);
+		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED
+							  "serialization truncated, retrying next boot" ANSI_COLOR_RESET);
 		return false;
 	}
 	if(fileSetContent(networkPath, networkJson) != int(expectedLength)) {
 		// Remove a possibly truncated write; the backup is retried next boot.
 		fileDelete(networkPath);
-		cdebug_e(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED "failed to rewrite %s, retrying next boot" ANSI_COLOR_RESET, networkPath.c_str());
+		cdebug_e(APPLICATION,
+				 "migrateLegacyHaMqttConfig: " ANSI_COLOR_RED
+				 "failed to rewrite %s, retrying next boot" ANSI_COLOR_RESET,
+				 networkPath.c_str());
 		return false;
 	}
 
 	fileDelete(backupPath);
-	cdebug_i(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_BLUE "removed legacy mqtt.homeassistant object from network store" ANSI_COLOR_RESET);
+	cdebug_i(APPLICATION, "migrateLegacyHaMqttConfig: " ANSI_COLOR_BLUE
+						  "removed legacy mqtt.homeassistant object from network store" ANSI_COLOR_RESET);
 	return true;
 }
 } // namespace
 
 void Application::init()
 {
-	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "ESP RGBWW Controller Version " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "\r\n" ANSI_COLOR_RESET, fw_git_version);
-	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "Sming Version: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "\r\n" ANSI_COLOR_RESET, sming_git_version);
+	cdebug_i(APPLICATION,
+			 "Application::init: " ANSI_COLOR_BLUE "ESP RGBWW Controller Version " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE
+			 "\r\n" ANSI_COLOR_RESET,
+			 fw_git_version);
+	cdebug_i(APPLICATION,
+			 "Application::init: " ANSI_COLOR_BLUE "Sming Version: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE
+			 "\r\n" ANSI_COLOR_RESET,
+			 sming_git_version);
 
-	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "Platform: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "\r\n" ANSI_COLOR_RESET, SOC);
+	cdebug_i(APPLICATION,
+			 "Application::init: " ANSI_COLOR_BLUE "Platform: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE
+			 "\r\n" ANSI_COLOR_RESET,
+			 SOC);
 
 #if defined(ARCH_ESP8266) //|| defined(ESP32)
 	/*
     * verify for new partition layout
     */
-	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "application init, \nspiffs0 found: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "\nspiffs1 found: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "\nlfs1 found: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "\nlfs1 found: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE " " ANSI_COLOR_RESET,
-			Storage::findPartition(F("spiffs0")) ? F("true") : F("false"),
-			Storage::findPartition(F("spiffs1")) ? F("true") : F("false"),
-			Storage::findPartition(PART0) ? F("true") : F("false"),
-			Storage::findPartition(F("lfs1")) ? F("true") : F("false"));
+	cdebug_i(APPLICATION,
+			 "Application::init: " ANSI_COLOR_BLUE "application init, \nspiffs0 found: " ANSI_COLOR_CYAN
+			 "%s" ANSI_COLOR_BLUE "\nspiffs1 found: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE
+			 "\nlfs1 found: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "\nlfs1 found: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE
+			 " " ANSI_COLOR_RESET,
+			 Storage::findPartition(F("spiffs0")) ? F("true") : F("false"),
+			 Storage::findPartition(F("spiffs1")) ? F("true") : F("false"),
+			 Storage::findPartition(PART0) ? F("true") : F("false"),
+			 Storage::findPartition(F("lfs1")) ? F("true") : F("false"));
 	if(!Storage::findPartition(PART0) && !Storage::findPartition(F("lfs1"))) {
 		// mount existing data partition
-		cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "application init (with spiffs) => Mounting file system" ANSI_COLOR_RESET);
+		cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE
+							  "application init (with spiffs) => Mounting file system" ANSI_COLOR_RESET);
 
-		cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "application init => switching file systems - partition 1" ANSI_COLOR_RESET);
+		cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE
+							  "application init => switching file systems - partition 1" ANSI_COLOR_RESET);
 		ota.switchPartitions();
-		cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "application init => saving config" ANSI_COLOR_RESET);
+		cdebug_i(APPLICATION,
+				 "Application::init: " ANSI_COLOR_BLUE "application init => saving config" ANSI_COLOR_RESET);
 	}
 
 #endif
@@ -867,7 +854,8 @@ void Application::init()
 
 	// Once we've stayed up this long without crashing, declare the running ROM
 	// healthy and clear the crash-loop counters (enforces the "within x seconds" window).
-	_crashHealthyTimer.initializeMs(CRASHLOOP_HEALTHY_MS, TimerDelegate(&Application::markFirmwareHealthy, this)).startOnce();
+	_crashHealthyTimer.initializeMs(CRASHLOOP_HEALTHY_MS, TimerDelegate(&Application::markFirmwareHealthy, this))
+		.startOnce();
 
 #ifdef ARCH_ESP8266
 	// load boot information
@@ -875,7 +863,8 @@ void Application::init()
 	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "loading boot info" ANSI_COLOR_RESET);
 	if(rboot_get_last_boot_mode(&bootmode)) {
 		if(bootmode == MODE_TEMP_ROM) {
-			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "temp boot, rebooting after OTA" ANSI_COLOR_RESET);
+			cdebug_i(APPLICATION,
+					 "Application::init: " ANSI_COLOR_BLUE "temp boot, rebooting after OTA" ANSI_COLOR_RESET);
 			System.restart();
 		} else {
 			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "normal boot" ANSI_COLOR_RESET);
@@ -884,11 +873,14 @@ void Application::init()
 	}
 #endif
 
-cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "check running partition" ANSI_COLOR_RESET);
-// TODO(ota-integration): avoid reaching into ota internals (app.ota.ota).
-// Use only ApplicationOTA wrapper methods to keep module boundaries stable.
-auto part=app.ota.ota.getRunningPartition();
-cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, part.name());
+	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "check running partition" ANSI_COLOR_RESET);
+	// TODO(ota-integration): avoid reaching into ota internals (app.ota.ota).
+	// Use only ApplicationOTA wrapper methods to keep module boundaries stable.
+	auto part = app.ota.ota.getRunningPartition();
+	cdebug_i(APPLICATION,
+			 "Application::init: " ANSI_COLOR_BLUE "running partition " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE
+			 "" ANSI_COLOR_RESET,
+			 part.name());
 
 #if defined(ARCH_ESP8266) || defined(ARCH_ESP32) || defined(ARCH_HOST)
 	// Mount the data filesystem on every architecture. On Host this drives the
@@ -923,9 +915,11 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	configBackup.beginBoot();
 	migrateWebappStore();
 	if(!migrateLegacyHaMqttConfig()) {
-		cdebug_e(APPLICATION, "Application::init: " ANSI_COLOR_RED "legacy HA config migration failed; network store parked for retry, defaults in effect this boot" ANSI_COLOR_RESET);
+		cdebug_e(APPLICATION,
+				 "Application::init: " ANSI_COLOR_RED "legacy HA config migration failed; network store parked for "
+													  "retry, defaults in effect this boot" ANSI_COLOR_RESET);
 	}
-	cfg =  std::make_unique<AppConfig>(configDB_PATH);
+	cfg = std::make_unique<AppConfig>(configDB_PATH);
 	data = std::make_unique<AppData>(dataDB_PATH);
 	socPins = std::make_unique<Pins>(pinsDB_PATH);
 #if HAS_AS7341_EXTENSION
@@ -958,7 +952,8 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	}
 	{
 		AppConfig::Hardware hardware(*cfg);
-		if(hardware.availablePins.getItemCount() || hardware.boards.getItemCount() || hardware.templates.getItemCount()) {
+		if(hardware.availablePins.getItemCount() || hardware.boards.getItemCount() ||
+		   hardware.templates.getItemCount()) {
 			if(auto hardwareUpdate = hardware.update()) {
 				hardwareUpdate.availablePins.clear();
 				hardwareUpdate.boards.clear();
@@ -985,9 +980,7 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 
 	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "hardware config loaded" ANSI_COLOR_RESET);
 
-
-// check if we need to reset settings
-
+	// check if we need to reset settings
 
 	// check ota
 #ifdef ARCH_ESP8266
@@ -998,11 +991,16 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 #endif
 
 	{
-		cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "application init => checking ConfigDB" ANSI_COLOR_RESET);
+		cdebug_i(APPLICATION,
+				 "Application::init: " ANSI_COLOR_BLUE "application init => checking ConfigDB" ANSI_COLOR_RESET);
 		AppConfig::General general(*cfg);
-		cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "application init => config is " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, general.getIsInitialized()?"initialized":"not initialized");
+		cdebug_i(APPLICATION,
+				 "Application::init: " ANSI_COLOR_BLUE "application init => config is " ANSI_COLOR_CYAN
+				 "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+				 general.getIsInitialized() ? "initialized" : "not initialized");
 		if(!general.getIsInitialized()) {
-			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "application init => reading config" ANSI_COLOR_RESET);
+			cdebug_i(APPLICATION,
+					 "Application::init: " ANSI_COLOR_BLUE "application init => reading config" ANSI_COLOR_RESET);
 
 			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "first run" ANSI_COLOR_RESET);
 			_first_run = true;
@@ -1012,10 +1010,12 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 			}
 
 		} else {
-			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "ConfigDB already initialized. retaining active hardware configuration" ANSI_COLOR_RESET);
+			cdebug_i(APPLICATION,
+					 "Application::init: " ANSI_COLOR_BLUE
+					 "ConfigDB already initialized. retaining active hardware configuration" ANSI_COLOR_RESET);
 			{
-			if (auto generalUpdate= general.update()){
-				generalUpdate.supportedColorModels.loadArrayDefaults();
+				if(auto generalUpdate = general.update()) {
+					generalUpdate.supportedColorModels.loadArrayDefaults();
 				}
 			}
 		}
@@ -1025,20 +1025,19 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	{
 		// pre-allocate heap for the visible hosts vector.
 		// this should adapt to the number of hosts detected in earlier boots
-			   AppData::Controllers controllers(*app.data);
+		AppData::Controllers controllers(*app.data);
 
-		auto myId=(uint32_t)system_get_chip_id();
+		auto myId = (uint32_t)system_get_chip_id();
 		AppConfig::General general(*cfg);
-		String myName=general.getDeviceName();
-		if(myName.length()<=0){
+		String myName = general.getDeviceName();
+		if(myName.length() <= 0) {
 			char myName_buf[64];
 			snprintf(myName_buf, sizeof(myName_buf), "rgbww-%x", myId);
 			myName = myName_buf;
 		}
-		app.controllers->addOrUpdate( myId,myName, WifiStation.getIP().toString(), 1200, Controllers::HostType::HOST_TYPE_CONTROLLER); // add myself to the list
+		app.controllers->addOrUpdate(myId, myName, WifiStation.getIP().toString(), 1200,
+									 Controllers::HostType::HOST_TYPE_CONTROLLER); // add myself to the list
 	}
-
-
 
 	/// initialize led ctrl
 	rgbwwctrl.init();
@@ -1053,7 +1052,10 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "webserver initialized" ANSI_COLOR_RESET);
 	(void)getFreeHeapSize(); // sample heap after route registration
 
-	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "pin config string " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, fileMap["pin_config"]);
+	cdebug_i(APPLICATION,
+			 "Application::init: " ANSI_COLOR_BLUE "pin config string " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE
+			 "" ANSI_COLOR_RESET,
+			 fileMap["pin_config"]);
 
 	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "start network init" ANSI_COLOR_RESET);
 	// initialize networking
@@ -1062,11 +1064,11 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	statusDisplay = StatusDisplay::createIfConnected(STATUS_DISPLAY_SDA, STATUS_DISPLAY_SCL, STATUS_DISPLAY_ADDRESS);
 	if(statusDisplay) {
 		auto refreshDisplay = [this]() {
-				if(network.isApActive()) {
-					statusDisplay->refreshAccessPoint(WifiAccessPoint.getIP().toString(),
-						WifiAccessPoint.getSSID(), WifiAccessPoint.getPassword());
-					return;
-				}
+			if(network.isApActive()) {
+				statusDisplay->refreshAccessPoint(WifiAccessPoint.getIP().toString(), WifiAccessPoint.getSSID(),
+												  WifiAccessPoint.getPassword());
+				return;
+			}
 			AppConfig::General general(*cfg);
 			String name = general.getDeviceName();
 			if(name.length() == 0) {
@@ -1088,9 +1090,13 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 	}
 #endif
 #if HAS_INA219_EXTENSION
-	if(ina219) ina219->configureBus(_hardwareInputs.i2cEnabled);
+	if(ina219)
+		ina219->configureBus(_hardwareInputs.i2cEnabled);
 #endif
-	cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "network initizalized, ssid: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, WifiStation.getSSID().c_str());
+	cdebug_i(APPLICATION,
+			 "Application::init: " ANSI_COLOR_BLUE "network initizalized, ssid: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE
+			 "" ANSI_COLOR_RESET,
+			 WifiStation.getSSID().c_str());
 	(void)getFreeHeapSize(); // sample heap after WiFi init
 	{
 		AppConfig::Network network(*cfg);
@@ -1098,8 +1104,11 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 			String host = network.rsyslog.getHost();
 			uint16_t port = network.rsyslog.getPort();
 			AppConfig::General general(*cfg);
-			String myName=general.getDeviceName();
-			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "Initializing remote syslog with host " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE " and port " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, host.c_str(), port);
+			String myName = general.getDeviceName();
+			cdebug_i(APPLICATION,
+					 "Application::init: " ANSI_COLOR_BLUE "Initializing remote syslog with host " ANSI_COLOR_CYAN
+					 "%s" ANSI_COLOR_BLUE " and port " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+					 host.c_str(), port);
 #if !(defined SMING_RELEASE) && (defined RSYSLOG)
 			app.udpSyslogStream.begin(host, port, myName, F("Lightinator"));
 #endif
@@ -1107,8 +1116,6 @@ cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "running partition "
 			cdebug_i(APPLICATION, "Application::init: " ANSI_COLOR_BLUE "Remote syslog disabled" ANSI_COLOR_RESET);
 		}
 	}
-
-
 }
 void Application::initButtons()
 {
@@ -1134,7 +1141,7 @@ bool Application::validateHardwareInputs(const HardwareInputs& inputs, String& e
 #if HAS_AS7341_EXTENSION
 	if(as7341 && as7341->busy() &&
 	   (inputs.i2cEnabled != _hardwareInputs.i2cEnabled || inputs.sda != _hardwareInputs.sda ||
-	    inputs.scl != _hardwareInputs.scl || inputs.frequency != _hardwareInputs.frequency)) {
+		inputs.scl != _hardwareInputs.scl || inputs.frequency != _hardwareInputs.frequency)) {
 		error = F("Cannot reconfigure I2C while AS7341 measurement is active");
 		return false;
 	}
@@ -1162,7 +1169,7 @@ bool Application::configureHardwareInputs(String& error)
 		return false;
 	}
 	const bool busChanged = next.i2cEnabled != _hardwareInputs.i2cEnabled || next.sda != _hardwareInputs.sda ||
-		next.scl != _hardwareInputs.scl || next.frequency != _hardwareInputs.frequency;
+							next.scl != _hardwareInputs.scl || next.frequency != _hardwareInputs.frequency;
 	std::vector<InputState> states(next.buttons.size());
 	_buttonPollTimer.stop();
 	_resetPinTimer.stop();
@@ -1201,8 +1208,8 @@ bool Application::configureHardwareInputs(String& error)
 		states[index].sample = states[index].pressed = digitalRead(button.gpio) == (button.activeLow ? LOW : HIGH);
 		states[index].changedAt = millis();
 		cdebug_i(APPLICATION, "Button %s: GPIO%d, active %s, debounce %u ms, internal pulls %u/%u", button.id.c_str(),
-			button.gpio, button.activeLow ? "low" : "high", unsigned(button.debounceMs), unsigned(button.internalPullUp),
-			unsigned(button.internalPullDown));
+				 button.gpio, button.activeLow ? "low" : "high", unsigned(button.debounceMs),
+				 unsigned(button.internalPullUp), unsigned(button.internalPullDown));
 	}
 	_clearPin = next.clear.gpio;
 	_clearActiveLow = next.clear.activeLow;
@@ -1220,7 +1227,8 @@ bool Application::configureHardwareInputs(String& error)
 	}
 #endif
 #if HAS_INA219_EXTENSION
-	if(busChanged && ina219) ina219->configureBus(_hardwareInputs.i2cEnabled);
+	if(busChanged && ina219)
+		ina219->configureBus(_hardwareInputs.i2cEnabled);
 #endif
 	_buttonStates.swap(states);
 	if(!_hardwareInputs.buttons.empty()) {
@@ -1228,8 +1236,8 @@ bool Application::configureHardwareInputs(String& error)
 	}
 	_inputsSignature = signature;
 	cdebug_i(APPLICATION, "Hardware inputs applied: %u buttons, clear GPIO%d, I2C %s SDA%d SCL%d %u Hz",
-		unsigned(_hardwareInputs.buttons.size()), _clearPin, _hardwareInputs.i2cEnabled ? "enabled" : "disabled",
-		_hardwareInputs.sda, _hardwareInputs.scl, unsigned(_hardwareInputs.frequency));
+			 unsigned(_hardwareInputs.buttons.size()), _clearPin, _hardwareInputs.i2cEnabled ? "enabled" : "disabled",
+			 _hardwareInputs.sda, _hardwareInputs.scl, unsigned(_hardwareInputs.frequency));
 	return true;
 }
 
@@ -1248,7 +1256,8 @@ RGBWWLed* Application::getLight(int32_t index, String& error) const
 	AppConfig::Hardware hardware(*cfg);
 	for(auto configured : hardware.configuration.lights) {
 		if(index >= 0 ? configured.getIndex() == uint16_t(index) : configured.getIsDefault()) {
-			error = index >= 0 ? F("Configured light is not initialized") : F("Configured default light is not initialized");
+			error = index >= 0 ? F("Configured light is not initialized")
+							   : F("Configured default light is not initialized");
 			return nullptr;
 		}
 	}
@@ -1285,19 +1294,23 @@ void Application::startServices()
 
 	rgbwwctrl.start();
 	static Timer webserverStartTimer;
-    webserverStartTimer.initializeMs(4000, TimerDelegate([this]() {
-        cdebug_i(APPLICATION, "Application::startServices: " ANSI_COLOR_BLUE "starting webserver after delay" ANSI_COLOR_RESET);
-        webserver.start();
+	webserverStartTimer
+		.initializeMs(4000, TimerDelegate([this]() {
+						  cdebug_i(APPLICATION, "Application::startServices: " ANSI_COLOR_BLUE
+												"starting webserver after delay" ANSI_COLOR_RESET);
+						  webserver.start();
 
-        {
-            cdebug_i(APPLICATION, "Application::startServices: " ANSI_COLOR_BLUE "starting NTP" ANSI_COLOR_RESET);
-            AppConfig::Root appcfg(*cfg);
-            if(appcfg.events.getServerEnabled()) {
-                eventserver.setEnabled(true);
-                eventserver.start(app.webserver);
-            }
-        } // end of ConfigDB root context
-    })).startOnce();
+						  {
+							  cdebug_i(APPLICATION,
+									   "Application::startServices: " ANSI_COLOR_BLUE "starting NTP" ANSI_COLOR_RESET);
+							  AppConfig::Root appcfg(*cfg);
+							  if(appcfg.events.getServerEnabled()) {
+								  eventserver.setEnabled(true);
+								  eventserver.start(app.webserver);
+							  }
+						  } // end of ConfigDB root context
+					  }))
+		.startOnce();
 	{
 		cdebug_i(APPLICATION, "Application::startServices: " ANSI_COLOR_BLUE "starting NTP" ANSI_COLOR_RESET);
 		AppConfig::Root appcfg(*cfg);
@@ -1314,24 +1327,30 @@ void Application::startNetworkServices()
 	{
 		AppConfig::Network network(*cfg);
 		AppConfig::General general(*cfg);
-		cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt enabled: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, network.mqtt.getEnabled() ? "true" : "false");
+		cdebug_i(APPLICATION,
+				 "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt enabled: " ANSI_COLOR_CYAN
+				 "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+				 network.mqtt.getEnabled() ? "true" : "false");
 		String mqttClientId;
 		if(general.getDeviceName().length() > 0) {
 			mqttClientId = general.getDeviceName();
 		} else {
 			mqttClientId = F("rgbww_") + String(WifiStation.getMAC());
 		}
-		cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt client id: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, mqttClientId.c_str());
+		cdebug_i(APPLICATION,
+				 "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt client id: " ANSI_COLOR_CYAN
+				 "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+				 mqttClientId.c_str());
 		mqttEnabled = network.mqtt.getEnabled();
-	} // close ConfigDB contexts before mqttclient.init() opens its own
+	}				   // close ConfigDB contexts before mqttclient.init() opens its own
 	mqttclient.init(); // initialize mqtt client with node name
-	cdebug_i(APPLICATION, "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt client initialized" ANSI_COLOR_RESET);
+	cdebug_i(APPLICATION,
+			 "Application::startNetworkServices: " ANSI_COLOR_BLUE "mqtt client initialized" ANSI_COLOR_RESET);
 	(void)getFreeHeapSize(); // sample heap after MQTT client init
 	if(mqttEnabled) {
 		mqttclient.start();
 	}
 	telemetryClient.start();
-
 }
 
 void Application::stopServices()
@@ -1361,312 +1380,99 @@ void Application::stopServices()
 	}
 }
 
-void Application::logRestart(){
+void Application::logRestart()
+{
 	char msg[128];
-	m_snprintf(msg, sizeof(msg), "restart, reason: %u, exccause: %u",
-	           (unsigned int)app.rtc_info->reason, (unsigned int)app.rtc_info->exccause);
+	m_snprintf(msg, sizeof(msg), "restart, reason: %u, exccause: %u", (unsigned int)app.rtc_info->reason,
+			   (unsigned int)app.rtc_info->exccause);
 	telemetryClient.log(msg);
 }
 
-#ifdef ARCH_ESP8266
 void Application::readCrashDump()
 {
-	CrashDump dump{};
-	system_rtc_mem_read(CRASH_RTC_SLOT, &dump, sizeof(dump));
-	if(dump.magic == CRASH_RTC_MAGIC || dump.magic == CRASH_RTC_MAGIC_OVERFLOW) {
-		g_crashDump = dump;
-		g_crashDumpValid = true;
-		g_crashTelemetryPending = true;
-
-		// Clear magic so it doesn't re-report on subsequent reboots
-		dump.magic = 0;
-		system_rtc_mem_write(CRASH_RTC_SLOT, &dump, sizeof(dump));
-	}
+	g_bootHealth.captureCrashEvidence();
+	g_crashDump = g_bootHealth.crashEvidence();
+	g_crashTelemetryPending = g_crashDump.present;
+	g_bootHealth.clearCrashEvidence();
 }
-#elif defined(ARCH_ESP32)
-#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
-static char g_crashTask[sizeof(esp_core_dump_summary_t::exc_task) + 1];
-static char g_crashPanicReason[128];
-static uint32_t g_coreDumpPartSize;
-static uint32_t g_coreDumpImageSize;
-
-// Raw stack memory of the crashed task (from SP upwards), reported as an IDF-style
-// "Stack memory:" block. Larger than CrashDump::stackWords, which feeds telemetry.
-static constexpr uint32_t CRASH_ESP32_STACK_WORDS = 256;
-static uint32_t g_crashStack[CRASH_ESP32_STACK_WORDS];
-static uint32_t g_crashStackBase;
-static uint32_t g_crashStackCount;
-
-#if CONFIG_IDF_TARGET_ARCH_XTENSA
-// Leading part of XtExcFrame (xtensa_context.h): the crashed task's stack segment
-// in the core dump starts with the exception frame saved by the panic handler.
-struct XtExcFrameHead {
-	uint32_t exit, pc, ps;
-	uint32_t a[16];
-	uint32_t sar, exccause, excvaddr;
-	uint32_t lbeg, lend, lcount;
-};
-static XtExcFrameHead g_crashFrame;
-static bool g_crashFrameValid;
-static uint32_t g_crashBacktrace[sizeof(esp_core_dump_bt_info_t::bt) / sizeof(uint32_t)];
-static uint32_t g_crashBacktraceDepth;
-static bool g_crashBacktraceCorrupted;
-
-struct CoreDumpElfHdr {
-	uint8_t ident[16];
-	uint16_t type, machine;
-	uint32_t version, entry, phoff, shoff, flags;
-	uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
-};
-struct CoreDumpElfPhdr {
-	uint32_t type, offset, vaddr, paddr, filesz, memsz, flags, align;
-};
-static constexpr uint32_t COREDUMP_PT_LOAD = 1;
-// core_dump_header_t (data_len, version, tasks_num, tcb_sz, mem_segs_num, chip_rev) precedes the ELF image
-static constexpr uint32_t COREDUMP_HEADER_SIZE = 6 * sizeof(uint32_t);
-
-// The summary only carries backtrace PCs on Xtensa, so pull the exception frame and
-// raw stack of the crashed task straight out of the ELF image. Like IDF's own summary
-// parser, this assumes the task's stack segment directly follows its TCB segment.
-static void readCoreDumpTaskStack(const esp_partition_t* part, uint32_t imageSize, uint32_t tcb)
-{
-	const void* map = nullptr;
-	esp_partition_mmap_handle_t handle;
-	if(esp_partition_mmap(part, 0, imageSize, ESP_PARTITION_MMAP_DATA, &map, &handle) != ESP_OK) {
-		return;
-	}
-	auto image = static_cast<const uint8_t*>(map);
-	auto elf = image + COREDUMP_HEADER_SIZE;
-	const uint32_t elfSize = imageSize - COREDUMP_HEADER_SIZE;
-	CoreDumpElfHdr eh;
-	memcpy(&eh, elf, sizeof(eh));
-	if(memcmp(eh.ident, "\x7f" "ELF", 4) != 0 || eh.phentsize != sizeof(CoreDumpElfPhdr) ||
-	   eh.phoff + uint32_t(eh.phnum) * sizeof(CoreDumpElfPhdr) > elfSize) {
-		esp_partition_munmap(handle);
-		return;
-	}
-	bool tcbFound = false;
-	for(unsigned i = 0; i < eh.phnum; ++i) {
-		CoreDumpElfPhdr ph;
-		memcpy(&ph, elf + eh.phoff + i * sizeof(ph), sizeof(ph));
-		if(ph.type != COREDUMP_PT_LOAD) {
-			continue;
-		}
-		if(!tcbFound) {
-			tcbFound = (ph.vaddr == tcb);
-			continue;
-		}
-		if(ph.offset + ph.filesz > elfSize || ph.filesz < sizeof(XtExcFrameHead)) {
-			break;
-		}
-		memcpy(&g_crashFrame, elf + ph.offset, sizeof(g_crashFrame));
-		if(g_crashFrame.pc & 0x80000000u) {
-			// Windowed-ABI return address encoding (see esp_cpu_process_stack_pc)
-			g_crashFrame.pc = (g_crashFrame.pc & 0x3fffffffu) | 0x40000000u;
-		}
-		g_crashFrameValid = true;
-
-		const uint32_t sp = g_crashFrame.a[1];
-		const uint32_t segEnd = ph.vaddr + ph.filesz;
-		const uint32_t from = (sp >= ph.vaddr && sp < segEnd) ? (sp & ~3u) : ph.vaddr;
-		const uint32_t words = std::min<uint32_t>((segEnd - from) / sizeof(uint32_t), CRASH_ESP32_STACK_WORDS);
-		memcpy(g_crashStack, elf + ph.offset + (from - ph.vaddr), words * sizeof(uint32_t));
-		g_crashStackBase = from;
-		g_crashStackCount = words;
-		break;
-	}
-	esp_partition_munmap(handle);
-}
-#endif // CONFIG_IDF_TARGET_ARCH_XTENSA
-#endif
-
-void Application::readCrashDump()
-{
-#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
-	const esp_partition_t* part =
-		esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_COREDUMP, nullptr);
-	if(part == nullptr) {
-		cdebug_e(APPLICATION, "Application::readCrashDump: " ANSI_COLOR_RED "no coredump partition, crashes cannot be captured" ANSI_COLOR_RESET);
-		return;
-	}
-	g_coreDumpPartSize = part->size;
-
-	uint32_t imageSize = 0;
-	if(esp_partition_read(part, 0, &imageSize, sizeof(imageSize)) != ESP_OK || imageSize == 0xFFFFFFFFu) {
-		// Blank (erased) partition: no crash since the last report.
-		return;
-	}
-	esp_err_t err = esp_core_dump_image_check();
-	if(err != ESP_OK) {
-		cdebug_e(APPLICATION, "Application::readCrashDump: " ANSI_COLOR_RED "core dump present but unusable (" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED ", " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED " bytes), erasing" ANSI_COLOR_RESET,
-				 esp_err_to_name(err), imageSize, g_coreDumpPartSize);
-		esp_core_dump_image_erase();
-		return;
-	}
-	g_coreDumpImageSize = imageSize;
-
-	// Large on RISC-V (embedded stack dump), so keep it off the stack.
-	auto summary = static_cast<esp_core_dump_summary_t*>(malloc(sizeof(esp_core_dump_summary_t)));
-	if(summary == nullptr) {
-		cdebug_e(APPLICATION, "Application::readCrashDump: " ANSI_COLOR_RED "no memory for core dump summary, keeping image for next boot" ANSI_COLOR_RESET);
-		return;
-	}
-
-	err = esp_core_dump_get_summary(summary);
-	if(err == ESP_OK) {
-		CrashDump dump{};
-		dump.magic = CRASH_COREDUMP_MAGIC;
-		dump.reason = (rtc_info != nullptr) ? rtc_info->reason : 0;
-		dump.epc1 = summary->exc_pc;
-#if CONFIG_IDF_TARGET_ARCH_XTENSA
-		// Xtensa: the summary carries a decoded backtrace rather than raw stack,
-		// so stackWords holds backtrace PCs (decode-stacktrace.py handles either).
-		const auto& ex = summary->ex_info;
-		dump.exccause = ex.exc_cause;
-		dump.excvaddr = ex.exc_vaddr;
-		dump.epc2 = (ex.epcx_reg_bits & (1 << 1)) ? ex.epcx[1] : 0;
-		dump.epc3 = (ex.epcx_reg_bits & (1 << 2)) ? ex.epcx[2] : 0;
-		dump.stackBase = ex.exc_a[1];
-		const uint32_t depth = std::min<uint32_t>(summary->exc_bt_info.depth, CRASH_STACK_WORDS);
-		memcpy(dump.stackWords, summary->exc_bt_info.bt, depth * sizeof(uint32_t));
-		dump.stackCount = depth;
-
-		g_crashBacktraceDepth = std::min<uint32_t>(summary->exc_bt_info.depth, sizeof(g_crashBacktrace) / sizeof(g_crashBacktrace[0]));
-		memcpy(g_crashBacktrace, summary->exc_bt_info.bt, g_crashBacktraceDepth * sizeof(uint32_t));
-		g_crashBacktraceCorrupted = summary->exc_bt_info.corrupted;
-
-		readCoreDumpTaskStack(part, imageSize, summary->exc_tcb);
-		if(g_crashFrameValid && dump.exccause == 0 && dump.excvaddr == 0) {
-			// The extra-info note can lack EXCCAUSE/EXCVADDR; the saved frame always has them.
-			dump.exccause = g_crashFrame.exccause;
-			dump.excvaddr = g_crashFrame.excvaddr;
-		}
-#else
-		// RISC-V: no on-device backtrace; keep the raw stack words starting at SP.
-		const auto& ex = summary->ex_info;
-		dump.exccause = ex.mcause;
-		dump.excvaddr = ex.mtval;
-		dump.depc = ex.ra;
-		dump.stackBase = ex.sp;
-		const uint32_t words = std::min<uint32_t>(summary->exc_bt_info.dump_size / sizeof(uint32_t), CRASH_STACK_WORDS);
-		memcpy(dump.stackWords, summary->exc_bt_info.stackdump, words * sizeof(uint32_t));
-		dump.stackCount = words;
-
-		g_crashStackBase = ex.sp;
-		g_crashStackCount = std::min<uint32_t>(summary->exc_bt_info.dump_size / sizeof(uint32_t), CRASH_ESP32_STACK_WORDS);
-		memcpy(g_crashStack, summary->exc_bt_info.stackdump, g_crashStackCount * sizeof(uint32_t));
-#endif
-		g_crashDump = dump;
-		g_crashDumpValid = true;
-		g_crashTelemetryPending = true;
-
-		memcpy(g_crashTask, summary->exc_task, sizeof(summary->exc_task));
-		g_crashTask[sizeof(g_crashTask) - 1] = '\0';
-		if(esp_core_dump_get_panic_reason(g_crashPanicReason, sizeof(g_crashPanicReason)) != ESP_OK) {
-			g_crashPanicReason[0] = '\0';
-		}
-	} else {
-		cdebug_e(APPLICATION, "Application::readCrashDump: " ANSI_COLOR_RED "failed to read core dump summary (" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED ")" ANSI_COLOR_RESET,
-				 esp_err_to_name(err));
-	}
-	free(summary);
-
-	// Erase so it doesn't re-report on subsequent reboots
-	esp_core_dump_image_erase();
-#endif
-}
-#endif
 
 void Application::checkCrashLoop()
 {
-	CrashLoopGuard g = loadCrashGuard();
-	bool reseeded = false;
-	if(g.magic != CRASHLOOP_MAGIC) {
-		// Uninitialised RTC (power-on / brown-out / first boot): start clean.
-		g.magic = CRASHLOOP_MAGIC;
-		g.bootCount = 0;
-		g.switchCount = 0;
-		reseeded = true;
-	}
-
 	const uint32_t reason = (rtc_info != nullptr) ? rtc_info->reason : uint32_t(REASON_DEFAULT_RST);
-
-	// Reset-reason codes are unreliable on the ESP8266: many hard faults (heap
-	// corruption, hangs, brown-outs) surface as a bare watchdog/unknown reset that
-	// is NOT reported as an exception. So instead of whitelisting "crash" reasons we
-	// count *every* boot that wasn't a deliberate restart, and clear the counter
-	// once the firmware has proven it can stay up (markFirmwareHealthy). Only an
-	// intentional software restart (config apply, OTA, our own ROM switch) and
-	// wake-from-deep-sleep are treated as healthy reboots.
 	const bool deliberate = (reason == REASON_SOFT_RESTART) || (reason == REASON_DEEP_SLEEP_AWAKE);
+	const auto decision = g_bootLoopGuard.evaluate(deliberate);
+	boothealth::BootLoopState bootState = decision.state;
 
-	cdebug_i(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_BLUE "crash-loop guard: boot reason=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " deliberate=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " loaded count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " magic=" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RESET,
-			reason, (unsigned)deliberate, g.bootCount, (unsigned)CRASHLOOP_THRESHOLD, g.switchCount, reseeded ? "reseeded" : "ok");
+	cdebug_i(APPLICATION,
+			 "Application::checkCrashLoop: " ANSI_COLOR_BLUE "crash-loop guard: boot reason=" ANSI_COLOR_CYAN
+			 "%u" ANSI_COLOR_BLUE " deliberate=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " loaded count=" ANSI_COLOR_CYAN
+			 "%u" ANSI_COLOR_BLUE "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_BLUE " switches=" ANSI_COLOR_CYAN
+			 "%u" ANSI_COLOR_BLUE " magic=" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RESET,
+			 reason, (unsigned)deliberate, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD,
+			 bootState.switchCount, decision.reseeded ? "reseeded" : "ok");
 
 	if(deliberate) {
-		// Intentional reboot: don't hold it against the firmware. The healthy timer
-		// clears the counter once we've stayed up long enough. Persist in case we
-		// freshly seeded the magic.
-		saveCrashGuard(g);
 		return;
 	}
 
-	if(g.bootCount < 0xFFFF) {
-		g.bootCount++;
-	}
-	cdebug_w(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_YELLOW "crash-loop guard: unexpected reboot (reason " ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW ") count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
-			reason, g.bootCount, (unsigned)CRASHLOOP_THRESHOLD, g.switchCount);
+	cdebug_w(APPLICATION,
+			 "Application::checkCrashLoop: " ANSI_COLOR_YELLOW
+			 "crash-loop guard: unexpected reboot (reason " ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW
+			 ") count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW "/" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW
+			 " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
+			 reason, decision.observedBootCount, (unsigned)CRASHLOOP_THRESHOLD, bootState.switchCount);
 
-	if(g.bootCount < CRASHLOOP_THRESHOLD) {
-		saveCrashGuard(g);
+	if(decision.action == boothealth::BootLoopAction::Normal) {
 		return;
 	}
 
-	if(g.switchCount >= CRASHLOOP_MAX_SWITCHES) {
-		// Both ROMs already tried and still crashing — stop flipping to avoid an
-		// endless ping-pong (and needless flash writes). Keep switchCount so we
-		// remember, but clear crashCount so we don't re-evaluate every single boot.
-		cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: switch budget (" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ") exhausted; both ROMs appear unstable. Staying put until power-cycle / re-flash / OTA." ANSI_COLOR_RESET,
-				(unsigned)CRASHLOOP_MAX_SWITCHES);
-		g.bootCount = 0;
-		saveCrashGuard(g);
+	if(decision.action == boothealth::BootLoopAction::GiveUp) {
+		cdebug_e(
+			APPLICATION,
+			"Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: switch budget (" ANSI_COLOR_CYAN
+			"%u" ANSI_COLOR_RED
+			") exhausted; both ROMs appear unstable. Staying put until power-cycle / re-flash / OTA." ANSI_COLOR_RESET,
+			(unsigned)CRASHLOOP_MAX_SWITCHES);
 		return;
 	}
 
 #if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
-	g.switchCount++;
-	g.bootCount = 0;
-	saveCrashGuard(g); // persist BEFORE restart so the decision survives the reboot
 	auto before = ota.ota.getRunningPartition();
 	auto after = ota.ota.getNextBootPartition();
-	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED " crashes in a row -> switching ROM from " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " to " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " (switch #" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ")" ANSI_COLOR_RESET,
-			(unsigned)CRASHLOOP_THRESHOLD, before.name().c_str(), after.name().c_str(), g.switchCount);
+	cdebug_e(APPLICATION,
+			 "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: " ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED
+			 " crashes in a row -> switching ROM from " ANSI_COLOR_CYAN "%s" ANSI_COLOR_RED " to " ANSI_COLOR_CYAN
+			 "%s" ANSI_COLOR_RED " (switch #" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RED ")" ANSI_COLOR_RESET,
+			 (unsigned)CRASHLOOP_THRESHOLD, before.name().c_str(), after.name().c_str(), bootState.switchCount);
 	if(ota.ota.setBootPartition(after)) {
 		System.restart(100);
 		return;
 	}
+	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED
+						  "crash-loop guard: setBootPartition failed, staying on current ROM" ANSI_COLOR_RESET);
 	// Switch failed: undo the accounting so we can retry next crash.
-	cdebug_e(APPLICATION, "Application::checkCrashLoop: " ANSI_COLOR_RED "crash-loop guard: setBootPartition failed, staying on current ROM" ANSI_COLOR_RESET);
-	g.switchCount--;
-	saveCrashGuard(g);
+	if(bootState.switchCount > 0) {
+		bootState.switchCount--;
+	}
+	g_bootLoopStore.save(bootState);
 #else
-	// No OTA/ROM switching on host builds.
-	g.bootCount = 0;
-	saveCrashGuard(g);
+	(void)bootState;
 #endif
 }
 
 void Application::markFirmwareHealthy()
 {
-	CrashLoopGuard g = loadCrashGuard();
-	if(g.magic == CRASHLOOP_MAGIC && (g.bootCount != 0 || g.switchCount != 0)) {
-		cdebug_i(APPLICATION, "Application::markFirmwareHealthy: " ANSI_COLOR_GREEN "crash-loop guard: firmware stable for " ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " ms, clearing counters (was count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " switches=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN ")" ANSI_COLOR_RESET,
-				(unsigned)CRASHLOOP_HEALTHY_MS, g.bootCount, g.switchCount);
+	boothealth::BootLoopState bootState = g_bootLoopStore.load();
+	if(bootState.magic == boothealth::BootLoopGuard::Magic &&
+	   (bootState.bootCount != 0 || bootState.switchCount != 0)) {
+		cdebug_i(APPLICATION,
+				 "Application::markFirmwareHealthy: " ANSI_COLOR_GREEN
+				 "crash-loop guard: firmware stable for " ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN
+				 " ms, clearing counters (was count=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_GREEN " switches=" ANSI_COLOR_CYAN
+				 "%u" ANSI_COLOR_GREEN ")" ANSI_COLOR_RESET,
+				 (unsigned)CRASHLOOP_HEALTHY_MS, bootState.bootCount, bootState.switchCount);
 	}
-	g.magic = CRASHLOOP_MAGIC;
-	g.bootCount = 0;
-	g.switchCount = 0;
-	saveCrashGuard(g);
+	g_bootLoopGuard.markHealthy();
 
 	// Firmware is stable: promote this boot's pre-migration snapshot into the
 	// retained history (lfs1). Crashed boots never get here, so their snapshots
@@ -1676,130 +1482,27 @@ void Application::markFirmwareHealthy()
 
 void Application::reportCrashDump()
 {
-    // Called on every STA got-IP; only report once per boot.
-    static bool reported = false;
-    if(reported) {
-        return;
-    }
-    reported = true;
-    bool fullDumpReported = false;
-    cdebug_i(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_BLUE "Application::reportCrashDump" ANSI_COLOR_RESET);
+	// GotIP can fire again after a reconnect; emit a retained report only once.
+	static bool crashReportEmitted = false;
+	if(crashReportEmitted) {
+		return;
+	}
+	crashReportEmitted = true;
 
-#ifdef ARCH_ESP8266
-    if(g_crashDumpValid) {
-        g_crashDumpValid = false;
-        fullDumpReported = true;
-
-        if (g_crashDump.magic == CRASH_RTC_MAGIC_OVERFLOW) {
-            // Handle Stack Overflow / Corrupted SP
-            cdebug_e(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_RED "*** STACK POINTER OUT OF BOUNDS ***" ANSI_COLOR_RESET);
-            cdebug_e(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_RED "Corrupted SP: 0x%08x (Valid DRAM range: 0x3FFE8000 - 0x3FFFFFFF)" ANSI_COLOR_RESET,
-                    g_crashDump.stackBase);
-
-            // Format pc= line so decode-stacktrace.py still extracts the program counter
-            cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "pc=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " sp=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " excvaddr=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_RESET,
-                    g_crashDump.epc1, g_crashDump.stackBase, g_crashDump.excvaddr);
-
-            cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "epc1=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW  " epc2=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " epc3=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " exccause=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " depc=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " reason=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
-                    g_crashDump.epc1, g_crashDump.epc2, g_crashDump.epc3, g_crashDump.exccause, g_crashDump.depc, g_crashDump.reason);
-
-            cdebug_e(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_RED "Stack dump skipped to prevent secondary execution fault." ANSI_COLOR_RESET);
-        } else {
-            // Standard Stack Dump Format
-            cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "pc=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " sp=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " excvaddr=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_RESET,
-                    g_crashDump.epc1, g_crashDump.stackBase, g_crashDump.excvaddr);
-
-            cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "epc2=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " epc3=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " exccause=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " depc=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " reason=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
-                    g_crashDump.epc2, g_crashDump.epc3, g_crashDump.exccause, g_crashDump.depc, g_crashDump.reason);
-
-            cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "Stack dump:" ANSI_COLOR_RESET);
-            uint32_t addr = g_crashDump.stackBase;
-            for(uint32_t i = 0; i < g_crashDump.stackCount; i += 4, addr += 16) {
-                uint32_t w0 = g_crashDump.stackWords[i];
-                uint32_t w1 = (i + 1 < g_crashDump.stackCount) ? g_crashDump.stackWords[i + 1] : 0;
-                uint32_t w2 = (i + 2 < g_crashDump.stackCount) ? g_crashDump.stackWords[i + 2] : 0;
-                uint32_t w3 = (i + 3 < g_crashDump.stackCount) ? g_crashDump.stackWords[i + 3] : 0;
-                cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW ":  " ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " " ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " " ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " " ANSI_COLOR_CYAN "%08x" ANSI_COLOR_RESET, addr, w0, w1, w2, w3);
-            }
-        }
-    }
-#elif defined(ARCH_ESP32) && CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
-    // Emitted in ESP-IDF panic-output layout (register dump, "Backtrace:", "Stack memory:")
-    // so the log server's crash collector and decode-esp32.py can parse it. No colour
-    // codes inside the dump blocks to keep lines short.
-    if(g_crashDumpValid) {
-        g_crashDumpValid = false;
-        fullDumpReported = true;
-
-        if(g_crashPanicReason[0]) {
-            cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "*** CORE DUMP FOUND *** task=" ANSI_COLOR_CYAN "%s" ANSI_COLOR_YELLOW " image=" ANSI_COLOR_CYAN "%u/%u" ANSI_COLOR_YELLOW " bytes reason=" ANSI_COLOR_CYAN "%s" ANSI_COLOR_RESET,
-                    g_crashTask, g_coreDumpImageSize, g_coreDumpPartSize, g_crashPanicReason);
-        } else {
-            cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "*** CORE DUMP FOUND *** task=" ANSI_COLOR_CYAN "%s" ANSI_COLOR_YELLOW " image=" ANSI_COLOR_CYAN "%u/%u" ANSI_COLOR_YELLOW " bytes" ANSI_COLOR_RESET,
-                    g_crashTask, g_coreDumpImageSize, g_coreDumpPartSize);
-        }
-        cdebug_w(APPLICATION, "Application::reportCrashDump: pc=0x%08x sp=0x%08x excvaddr=0x%08x exccause=%u reason=%u",
-                g_crashDump.epc1, g_crashDump.stackBase, g_crashDump.excvaddr, g_crashDump.exccause, g_crashDump.reason);
-#if CONFIG_IDF_TARGET_ARCH_XTENSA
-        if(g_crashFrameValid) {
-            const auto& f = g_crashFrame;
-            cdebug_w(APPLICATION, "Application::reportCrashDump: Core  0 register dump:");
-            cdebug_w(APPLICATION, "Application::reportCrashDump: PC      : 0x%08x  PS      : 0x%08x  A0      : 0x%08x  A1      : 0x%08x", f.pc, f.ps, f.a[0], f.a[1]);
-            cdebug_w(APPLICATION, "Application::reportCrashDump: A2      : 0x%08x  A3      : 0x%08x  A4      : 0x%08x  A5      : 0x%08x", f.a[2], f.a[3], f.a[4], f.a[5]);
-            cdebug_w(APPLICATION, "Application::reportCrashDump: A6      : 0x%08x  A7      : 0x%08x  A8      : 0x%08x  A9      : 0x%08x", f.a[6], f.a[7], f.a[8], f.a[9]);
-            cdebug_w(APPLICATION, "Application::reportCrashDump: A10     : 0x%08x  A11     : 0x%08x  A12     : 0x%08x  A13     : 0x%08x", f.a[10], f.a[11], f.a[12], f.a[13]);
-            cdebug_w(APPLICATION, "Application::reportCrashDump: A14     : 0x%08x  A15     : 0x%08x  SAR     : 0x%08x  EXCCAUSE: 0x%08x", f.a[14], f.a[15], f.sar, f.exccause);
-            cdebug_w(APPLICATION, "Application::reportCrashDump: EXCVADDR: 0x%08x  LBEG    : 0x%08x  LEND    : 0x%08x  LCOUNT  : 0x%08x", f.excvaddr, f.lbeg, f.lend, f.lcount);
-        }
-        {
-            char bt[sizeof(g_crashBacktrace) / sizeof(g_crashBacktrace[0]) * 11 + 16];
-            size_t pos = 0;
-            for(uint32_t i = 0; i < g_crashBacktraceDepth; ++i) {
-                pos += m_snprintf(bt + pos, sizeof(bt) - pos, " 0x%08x", unsigned(g_crashBacktrace[i]));
-            }
-            if(g_crashBacktraceCorrupted) {
-                m_snprintf(bt + pos, sizeof(bt) - pos, " |<-CORRUPTED");
-            }
-            cdebug_w(APPLICATION, "Application::reportCrashDump: Backtrace:%s", bt);
-        }
-#else
-        cdebug_w(APPLICATION, "Application::reportCrashDump: Core  0 register dump:");
-        cdebug_w(APPLICATION, "Application::reportCrashDump: MEPC    : 0x%08x  RA      : 0x%08x  SP      : 0x%08x", g_crashDump.epc1, g_crashDump.depc, g_crashDump.stackBase);
-        cdebug_w(APPLICATION, "Application::reportCrashDump: MCAUSE  : 0x%08x  MTVAL   : 0x%08x", g_crashDump.exccause, g_crashDump.excvaddr);
-#endif
-        if(g_crashStackCount > 0) {
-            cdebug_w(APPLICATION, "Application::reportCrashDump: Stack memory:");
-            uint32_t addr = g_crashStackBase;
-            for(uint32_t i = 0; i < g_crashStackCount; i += 8, addr += 32) {
-                uint32_t w[8]{};
-                memcpy(w, &g_crashStack[i], std::min<uint32_t>(8, g_crashStackCount - i) * sizeof(uint32_t));
-                cdebug_w(APPLICATION, "Application::reportCrashDump: %08x: 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x",
-                        addr, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-            }
-        }
-        cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "*** END OF CORE DUMP ***" ANSI_COLOR_RESET);
-    } else if(rtc_info != nullptr &&
-              (rtc_info->reason == REASON_EXCEPTION_RST || rtc_info->reason == REASON_SOFT_WDT_RST || rtc_info->reason == REASON_WDT_RST)) {
-        // Crash reset but nothing usable in flash: the panic handler most likely failed to
-        // write the dump (e.g. image larger than the partition).
-        cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "*** CRASH REBOOT DETECTED *** reason=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW ", no core dump found (partition " ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " bytes, dump may not have fit)" ANSI_COLOR_RESET,
-                rtc_info->reason, g_coreDumpPartSize);
-    }
-    return;
-#endif
-
-    // Fallback if no full RTC dump was available
-    if(!fullDumpReported && rtc_info != nullptr &&
-       (rtc_info->reason == REASON_EXCEPTION_RST ||
-        rtc_info->reason == REASON_SOFT_WDT_RST  ||
-        rtc_info->reason == REASON_WDT_RST)) {
-
-        cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "*** CRASH REBOOT DETECTED ***" ANSI_COLOR_RESET);
-        cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "pc=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " excvaddr=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " reason=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_YELLOW " exccause=" ANSI_COLOR_CYAN "%u" ANSI_COLOR_RESET,
-                rtc_info->epc1, rtc_info->excvaddr, rtc_info->reason, rtc_info->exccause);
-        cdebug_w(APPLICATION, "Application::reportCrashDump: " ANSI_COLOR_YELLOW "epc2=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_YELLOW " epc3=0x" ANSI_COLOR_CYAN "%08x" ANSI_COLOR_RESET,
-                rtc_info->epc2, rtc_info->epc3);
-    }
+	boothealth::CrashReportContext context{};
+	if(rtc_info != nullptr) {
+		context.hasResetInfo = true;
+		context.resetReason = rtc_info->reason;
+		context.exccause = rtc_info->exccause;
+		context.epc1 = rtc_info->epc1;
+		context.epc2 = rtc_info->epc2;
+		context.epc3 = rtc_info->epc3;
+		context.excvaddr = rtc_info->excvaddr;
+		context.depc = rtc_info->depc;
+	}
+	BootHealthReportSink messageSink;
+	BootHealthReportSink dumpSink;
+	boothealth::writeCrashReport(g_crashDump, context, messageSink, dumpSink);
 }
 
 void Application::restart()
@@ -1836,7 +1539,8 @@ void Application::reset()
 
 void Application::forget_wifi_and_restart()
 {
-	cdebug_i(APPLICATION, "Application::forget_wifi_and_restart: " ANSI_COLOR_BLUE "Application::forget_wifi_and_restart" ANSI_COLOR_RESET);
+	cdebug_i(APPLICATION, "Application::forget_wifi_and_restart: " ANSI_COLOR_BLUE
+						  "Application::forget_wifi_and_restart" ANSI_COLOR_RESET);
 	network.forgetWifi();
 	_systimer.initializeMs(500, TimerDelegate(&Application::restart, this)).startOnce();
 }
@@ -1851,7 +1555,10 @@ void Application::crash()
 
 bool Application::delayedCMD(String cmd, int delay)
 {
-	cdebug_i(APPLICATION, "Application::delayedCMD: " ANSI_COLOR_BLUE "Application::delayedCMD cmd: " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE " - delay: " ANSI_COLOR_CYAN "%i" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, cmd.c_str(), delay);
+	cdebug_i(APPLICATION,
+			 "Application::delayedCMD: " ANSI_COLOR_BLUE "Application::delayedCMD cmd: " ANSI_COLOR_CYAN
+			 "%s" ANSI_COLOR_BLUE " - delay: " ANSI_COLOR_CYAN "%i" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+			 cmd.c_str(), delay);
 	if(cmd.equals(F("reset"))) {
 		wsBroadcast(F("notification"), F("Controller will reset and restart"));
 		wsBroadcast(F("webapp_cmd"), F("reload"));
@@ -1863,7 +1570,8 @@ bool Application::delayedCMD(String cmd, int delay)
 		telemetryClient.log(F("delaycmd restart"));
 		_systimer.initializeMs(delay, TimerDelegate(&Application::restart, this)).startOnce();
 	} else if(cmd.equals(F("clear_ota_restart"))) {
-		cdebug_i(APPLICATION, "Application::delayedCMD: " ANSI_COLOR_BLUE "clearing OTA status before restart" ANSI_COLOR_RESET);
+		cdebug_i(APPLICATION,
+				 "Application::delayedCMD: " ANSI_COLOR_BLUE "clearing OTA status before restart" ANSI_COLOR_RESET);
 		ota.saveStatus(OTASTATUS::OTA_NOT_UPDATING);
 		wsBroadcast(F("notification"), F("Controller will restart (OTA status cleared)"));
 		wsBroadcast(F("webapp_cmd"), F("reload"));
@@ -1889,17 +1597,18 @@ bool Application::delayedCMD(String cmd, int delay)
 		wsBroadcast(F("webapp_cmd"), F("reload"));
 		telemetryClient.log(F("delaycmd switch_rom"));
 		_systimer.initializeMs(delay, TimerDelegate(&Application::switchRom, this)).startOnce();
-	} else if(cmd.equals(F("forget_controllers"))){
+	} else if(cmd.equals(F("forget_controllers"))) {
 		app.controllers->forgetControllers();
 		wsBroadcast(F("notification"), F("Controller list cleared"));
 #ifndef SMING_RELEASE
 	} else if(cmd.equals(F("crash"))) {
 		// Debug builds only: deliberately fault to exercise the crash-report path.
-		cdebug_w(APPLICATION, "Application::delayedCMD: " ANSI_COLOR_YELLOW "deliberate crash requested" ANSI_COLOR_RESET);
+		cdebug_w(APPLICATION,
+				 "Application::delayedCMD: " ANSI_COLOR_YELLOW "deliberate crash requested" ANSI_COLOR_RESET);
 		telemetryClient.log(F("delaycmd crash"));
 		_systimer.initializeMs(delay, TimerDelegate(&Application::crash, this)).startOnce();
 #endif
-	}else {
+	} else {
 		return false;
 	}
 	return true;
@@ -1924,7 +1633,11 @@ bool Application::mountfs(int slot)
 	// Only ESP8266 devices that predate the LittleFS migration can still have SPIFFS partitions.
 	auto part = Storage::findPartition(F("spiffs") + String(slot));
 	if(part) {
-		cdebug_i(APPLICATION, "Application::mountfs: " ANSI_COLOR_BLUE "mouting spiffs partition " ANSI_COLOR_CYAN "%i" ANSI_COLOR_BLUE " at " ANSI_COLOR_CYAN "%x" ANSI_COLOR_BLUE ", length " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, slot, part.address(), part.size());
+		cdebug_i(APPLICATION,
+				 "Application::mountfs: " ANSI_COLOR_BLUE "mouting spiffs partition " ANSI_COLOR_CYAN
+				 "%i" ANSI_COLOR_BLUE " at " ANSI_COLOR_CYAN "%x" ANSI_COLOR_BLUE ", length " ANSI_COLOR_CYAN
+				 "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+				 slot, part.address(), part.size());
 		_fs_mounted = spiffs_mount(part);
 		return _fs_mounted;
 	}
@@ -1933,27 +1646,35 @@ bool Application::mountfs(int slot)
 	auto part = Storage::findPartition(F("lfs0"));
 #endif
 	if(part) {
-		cdebug_i(APPLICATION, "Application::mountfs: " ANSI_COLOR_BLUE "mouting primary littlefs partition at " ANSI_COLOR_CYAN "%x" ANSI_COLOR_BLUE ", length " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, part.address(), part.size());
+		cdebug_i(APPLICATION,
+				 "Application::mountfs: " ANSI_COLOR_BLUE "mouting primary littlefs partition at " ANSI_COLOR_CYAN
+				 "%x" ANSI_COLOR_BLUE ", length " ANSI_COLOR_CYAN "%d" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET,
+				 part.address(), part.size());
 		if(lfs_mount(part)) {
 			_fs_mounted = true;
 			return _fs_mounted;
 		} else {
 			auto secondary = Storage::findPartition(F("lfs1"));
 			if(!secondary) {
-				cdebug_e(APPLICATION, "Application::mountfs: " ANSI_COLOR_RED "primary partition mount failed and secondary lfs partition was not found" ANSI_COLOR_RESET);
+				cdebug_e(APPLICATION,
+						 "Application::mountfs: " ANSI_COLOR_RED
+						 "primary partition mount failed and secondary lfs partition was not found" ANSI_COLOR_RESET);
 				_fs_mounted = false;
 				return _fs_mounted;
 			}
-			cdebug_e(APPLICATION, "Application::mountfs: " ANSI_COLOR_RED "primary partition mount failed, mounting secondary lfs partition  at " ANSI_COLOR_CYAN "%x" ANSI_COLOR_RED ", length " ANSI_COLOR_CYAN "%d" ANSI_COLOR_RED "" ANSI_COLOR_RESET,
-					secondary.address(), secondary.size());
+			cdebug_e(APPLICATION,
+					 "Application::mountfs: " ANSI_COLOR_RED
+					 "primary partition mount failed, mounting secondary lfs partition  at " ANSI_COLOR_CYAN
+					 "%x" ANSI_COLOR_RED ", length " ANSI_COLOR_CYAN "%d" ANSI_COLOR_RED "" ANSI_COLOR_RESET,
+					 secondary.address(), secondary.size());
 			_fs_mounted = lfs_mount(secondary);
 			return _fs_mounted;
 		};
 	}
-	cdebug_i(APPLICATION, "Application::mountfs: " ANSI_COLOR_BLUE "partition is neither spiffs nor lfs" ANSI_COLOR_RESET);
+	cdebug_i(APPLICATION,
+			 "Application::mountfs: " ANSI_COLOR_BLUE "partition is neither spiffs nor lfs" ANSI_COLOR_RESET);
 	_fs_mounted = false;
 	return _fs_mounted;
-
 }
 
 void Application::listFiles()
@@ -1964,7 +1685,9 @@ void Application::listFiles()
 			cdebug_i(APPLICATION, "Application::listFiles: " ANSI_COLOR_CYAN " %s" ANSI_COLOR_RESET, dir.stat().name);
 		}
 	}
-	cdebug_i(APPLICATION,  "Application::listFiles: " ANSI_COLOR_CYAN "%i" ANSI_COLOR_BLUE " files found" ANSI_COLOR_RESET, dir.count());
+	cdebug_i(APPLICATION,
+			 "Application::listFiles: " ANSI_COLOR_CYAN "%i" ANSI_COLOR_BLUE " files found" ANSI_COLOR_RESET,
+			 dir.count());
 }
 
 void Application::umountfs()
@@ -1995,7 +1718,9 @@ void Application::switchRom()
 	app.ota.doSwitch();
 }
 #else
-void Application::switchRom(){}
+void Application::switchRom()
+{
+}
 #endif
 
 int Application::getRomSlot()
@@ -2015,10 +1740,11 @@ int Application::getRomSlot()
 */
 void Application::wsBroadcast(const String& message)
 {
-    size_t length = message.length();
-    if(length > MAX_LOG_LINE_SIZE) length = MAX_LOG_LINE_SIZE;
+	size_t length = message.length();
+	if(length > MAX_LOG_LINE_SIZE)
+		length = MAX_LOG_LINE_SIZE;
 
-    app.webserver.wsSendBroadcast(message.c_str(), length);
+	app.webserver.wsSendBroadcast(message.c_str(), length);
 }
 
 /*
@@ -2187,12 +1913,16 @@ void Application::wsBroadcast(const String& cmd, const JsonObject& params)
 		}
 		return;
 	}
-	cdebug_w(APPLICATION, "Application::wsBroadcast: " ANSI_COLOR_YELLOW "Unsupported schema-driven websocket event: %s" ANSI_COLOR_RESET, cmd.c_str());
+	cdebug_w(APPLICATION,
+			 "Application::wsBroadcast: " ANSI_COLOR_YELLOW
+			 "Unsupported schema-driven websocket event: %s" ANSI_COLOR_RESET,
+			 cmd.c_str());
 }
 
 void Application::onCommandRelay(const String& method, const JsonObject& params)
 {
-	cdebug_i(APPLICATION, "Application::onCommandRelay: " ANSI_COLOR_BLUE "Application::onCommandRelay" ANSI_COLOR_RESET);
+	cdebug_i(APPLICATION,
+			 "Application::onCommandRelay: " ANSI_COLOR_BLUE "Application::onCommandRelay" ANSI_COLOR_RESET);
 	AppConfig::Sync sync(*cfg);
 	if(sync.getCmdMasterEnabled())
 		mqttclient.publishCommand(method, params);
@@ -2226,34 +1956,36 @@ void Application::onButtonTogglePressed(int pin)
 
 void Application::pollResetButton()
 {
-    if (_clearPin < 0) return;
+	if(_clearPin < 0)
+		return;
 
-	if (digitalRead(_clearPin) == (_clearActiveLow ? LOW : HIGH)) {
+	if(digitalRead(_clearPin) == (_clearActiveLow ? LOW : HIGH)) {
 		_clearHoldCounter++;
 
-        // 30 ticks * 100ms = 3000ms (3 seconds)
-		if (_clearHoldCounter >= 30) {
-            cdebug_w(APPLICATION, "Application::pollResetButton: " ANSI_COLOR_YELLOW "Emergency ROM Switch triggered via Reset Pin!" ANSI_COLOR_RESET);
+		// 30 ticks * 100ms = 3000ms (3 seconds)
+		if(_clearHoldCounter >= 30) {
+			cdebug_w(APPLICATION, "Application::pollResetButton: " ANSI_COLOR_YELLOW
+								  "Emergency ROM Switch triggered via Reset Pin!" ANSI_COLOR_RESET);
 
-            // Reset counter to prevent multiple triggers (though we reboot anyway)
+			// Reset counter to prevent multiple triggers (though we reboot anyway)
 			_clearHoldCounter = 0;
 
-            // Visual feedback
-            for(int i = 0; i < 4; i++) {
-                rgbwwctrl.toggle();
-                delay(250);
-            }
+			// Visual feedback
+			for(int i = 0; i < 4; i++) {
+				rgbwwctrl.toggle();
+				delay(250);
+			}
 
-            switchRom();
-            delayedCMD(F("restart"),1000);
-        }
-    } else {
-        // Button released, reset counter
+			switchRom();
+			delayedCMD(F("restart"), 1000);
+		}
+	} else {
+		// Button released, reset counter
 		_clearHoldCounter = 0;
-    }
+	}
 }
 
 uint32_t Application::getUptime()
 {
-	return+_uptimeSeconds;
+	return +_uptimeSeconds;
 }
