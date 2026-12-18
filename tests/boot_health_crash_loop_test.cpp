@@ -45,7 +45,7 @@ int main()
 		store.state = {BootLoopGuard::Magic, 2, 0};
 		BootLoopGuard guard(store, 3, 2);
 		auto d = guard.evaluate(false);
-		require(d.action == BootLoopAction::SwitchRom, "threshold triggers switch");
+		require(d.action == BootLoopAction::SwitchPartition, "threshold triggers partition switch");
 		require(d.observedBootCount == 3, "observed boot count is logged before reset");
 		require(d.state.bootCount == 0, "boot count reset on switch");
 		require(d.state.switchCount == 1, "switch count incremented");
