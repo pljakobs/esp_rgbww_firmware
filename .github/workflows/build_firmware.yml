@@ -15,10 +15,12 @@ on:
     branches:
       - '5.0/**'
       - '5.1/**'
+      - '5.2/**'
   pull_request:
     branches:
       - '5.0/**'
       - '5.1/**'
+      - '5.2/**'
   workflow_dispatch:
     inputs:
       branch:
@@ -691,7 +693,7 @@ jobs:
   host-smoke-test:
     needs: generate-matrix
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' && (startsWith(github.ref_name, '5.0/') || startsWith(github.ref_name, '5.1/')) }}
+    if: ${{ github.event_name == 'push' && (startsWith(github.ref_name, '5.0/') || startsWith(github.ref_name, '5.1/') || startsWith(github.ref_name, '5.2/')) }}
 
     steps:
       - name: Checkout Repository

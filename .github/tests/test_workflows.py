@@ -191,6 +191,10 @@ raise SystemExit('Forbidden git operation in policy test: ' + repr(arguments))
               "github.head_ref": "feature/policy", "github.base_ref": "5.1/develop",
               "github.sha": "pr-merge-sha", "steps.manual_source.outputs.sha": ""},
              "feature/policy", "5.1/develop", "pr-merge-sha"),
+            ({"github.event_name": "pull_request", "inputs.branch": "", "github.ref_name": "feature/policy",
+              "github.head_ref": "feature/policy", "github.base_ref": "5.2/experimental",
+              "github.sha": "pr-merge-sha", "steps.manual_source.outputs.sha": ""},
+             "feature/policy", "5.2/experimental", "pr-merge-sha"),
         ]
         for values, source_ref, release_ref, checkout_ref in cases:
             with self.subTest(event=values["github.event_name"]):
@@ -309,7 +313,8 @@ raise SystemExit('Forbidden git operation in policy test: ' + repr(arguments))
         self.assertIn("needs.generate-matrix.outputs.rgbwwled_version", component_check["env"]["EXPECTED_RGBWWLED_VERSION"])
         self.assertIn("Components/RGBWWLed/RGBWWconst.h", component_check["run"])
         self.assertIn("$EXPECTED_RGBWWLED_VERSION", component_check["run"])
-        for branch, version in (("5.0/develop", "0.10.1"), ("5.1/develop", "0.11.0")):
+        for branch, version in (("5.0/develop", "0.10.1"), ("5.1/develop", "0.11.0"),
+                                ("5.2/experimental", "0.11.0")):
             with self.subTest(branch=branch):
                 result = self.execute(resolver, {
                     "github.event_name": "push", "inputs.branch": "", "github.ref_name": branch,
@@ -335,6 +340,8 @@ raise SystemExit('Forbidden git operation in policy test: ' + repr(arguments))
             "5.1/develop": ("5.1/develop", "5.1-develop", "5.1", "develop", ["esp32", "esp32c3"], "0.11.0"),
             "5.1/testing": ("5.1/testing", "5.1-testing", "5.1", "testing", ["esp32", "esp32c3"], "0.11.0"),
             "5.0/prod": ("5.0/prod", "5.0-prod", "5.0", "prod", ["esp8266", "esp32", "esp32c3"], "0.10.1"),
+            "5.2/experimental": ("5.2/experimental", "5.2-experimental", "5.2", "experimental",
+                                 ["esp32", "esp32c3"], "0.11.0"),
         }
         for branch, expected in cases.items():
             with self.subTest(branch=branch):
@@ -347,7 +354,7 @@ raise SystemExit('Forbidden git operation in policy test: ' + repr(arguments))
                 self.assertEqual(json.loads(metadata["soc_json"]), expected[4])
 
     def test_release_metadata_does_not_require_upgrade_qualification(self):
-        for branch in ("5.0/develop", "5.1/develop"):
+        for branch in ("5.0/develop", "5.1/develop", "5.2/experimental"):
             self.assertNotIn("upgrade_from_lines", resolve_branch(branch))
 
     def test_unversioned_refs_are_rejected(self):
@@ -357,7 +364,17 @@ raise SystemExit('Forbidden git operation in policy test: ' + repr(arguments))
                     resolve_branch(branch)
 
     def test_unknown_and_mismatched_release_refs_are_rejected(self):
-        for branch in ("feature/policy", "5.0/experimental", "5.2/develop", "5.1//develop"):
+        for branch in ("feature/policy", "5.0/experimental", "5.1/experimental", "5.2/stable",
+                       "5.3/develop", "5.1//develop"):
+            with self.subTest(branch=branch), self.assertRaises(ValueError):
+                resolve_branch(branch)
+
+    def test_experimental_stage_is_reserved_for_the_5_2_line(self):
+        metadata = resolve_branch("5.2/experimental")
+        self.assertEqual(metadata["release_line"], "5.2")
+        self.assertEqual(metadata["stage"], "experimental")
+        self.assertEqual(metadata["artifact_branch"], "5.2-experimental")
+        for branch in ("5.0/experimental", "5.1/experimental"):
             with self.subTest(branch=branch), self.assertRaises(ValueError):
                 resolve_branch(branch)
 
@@ -380,6 +397,9 @@ raise SystemExit('Forbidden git operation in policy test: ' + repr(arguments))
         })
         self.assertEqual(compute_version(["v5.0.3"], "5.0", "prod"), {
             "fw_version": "V5.0.4-1-prod", "fw_build_tag": "v5.0.4-1-prod",
+        })
+        self.assertEqual(compute_version(["v5.2.0-2-experimental"], "5.2", "experimental"), {
+            "fw_version": "V5.2.0-3-experimental", "fw_build_tag": "v5.2.0-3-experimental",
         })
 
     def test_current_branch_mapping_and_slash_safe_artifact_keys(self):
@@ -599,7 +619,7 @@ for (const [job, condition] of Object.entries(conditions)) {
 
     def test_only_intended_current_branches_trigger_firmware_build(self):
         events = workflow("build_firmware.yml")["on"]
-        canonical = ["5.0/**", "5.1/**"]
+        canonical = ["5.0/**", "5.1/**", "5.2/**"]
         self.assertEqual(events["push"]["branches"], canonical)
         self.assertEqual(events["pull_request"]["branches"], canonical)
         options = events["workflow_dispatch"]["inputs"]["branch"]["options"]
