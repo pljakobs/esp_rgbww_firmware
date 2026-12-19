@@ -66,6 +66,10 @@ jobs:
             5.1/develop) release_ref="5.1/develop" ;;
             5.1/testing) release_ref="5.1/testing" ;;
             5.1/prod) release_ref="5.1/prod" ;;
+            5.2/experimental) release_ref="5.2/experimental" ;;
+            5.2/develop) release_ref="5.2/develop" ;;
+            5.2/testing) release_ref="5.2/testing" ;;
+            5.2/prod) release_ref="5.2/prod" ;;
             *) echo "Unsupported firmware release ref: $source_branch" >&2; exit 1 ;;
           esac
           artifact_branch="${release_ref//\//-}"
@@ -129,8 +133,8 @@ jobs:
 
           expected_ref = os.environ["EXPECTED_RELEASE_REF"]
           release_line, stage = expected_ref.split("/", 1)
-          expected_socs = {"5.0": "esp8266,esp32,esp32c3", "5.1": "esp32,esp32c3"}[release_line]
-          expected_component = {"5.0": "0.10.1", "5.1": "0.11.0"}[release_line]
+          expected_socs = {"5.0": "esp8266,esp32,esp32c3", "5.1": "esp32,esp32c3", "5.2": "esp32,esp32c3"}[release_line]
+          expected_component = {"5.0": "0.10.1", "5.1": "0.11.0", "5.2": "0.11.0"}[release_line]
           required = {"fw_version", "fw_branch", "fw_comment_b64", "supported_socs", "rgbwwled_version"}
           if not required.issubset(metadata):
             raise SystemExit("Version info is missing required metadata")
