@@ -136,8 +136,14 @@ jobs:
 
       - name: Synchronize submodules
         run: |
-          git submodule sync --recursive
-          git submodule update --init --recursive
+          # Non-recursive: the BootHealth submodule carries self-referential
+          # samples/*/libs/BootHealth gitlinks; recursing clones the repo into
+          # itself exponentially. Init only the top-level submodule paths.
+          git submodule sync
+          git submodule update --init \
+            Components/RGBWWLed \
+            Components/Adafruit_INA219 \
+            Components/BootHealth
 
       - name: Create CI build tag
         if: ${{ github.event_name == 'push' }}
@@ -463,8 +469,14 @@ jobs:
 
       - name: Synchronize submodules
         run: |
-          git submodule sync --recursive
-          git submodule update --init --recursive
+          # Non-recursive: the BootHealth submodule carries self-referential
+          # samples/*/libs/BootHealth gitlinks; recursing clones the repo into
+          # itself exponentially. Init only the top-level submodule paths.
+          git submodule sync
+          git submodule update --init \
+            Components/RGBWWLed \
+            Components/Adafruit_INA219 \
+            Components/BootHealth
 
       - name: Verify RGBWWLed release pin
         env:
@@ -704,8 +716,14 @@ jobs:
 
       - name: Synchronize submodules
         run: |
-          git submodule sync --recursive
-          git submodule update --init --recursive
+          # Non-recursive: the BootHealth submodule carries self-referential
+          # samples/*/libs/BootHealth gitlinks; recursing clones the repo into
+          # itself exponentially. Init only the top-level submodule paths.
+          git submodule sync
+          git submodule update --init \
+            Components/RGBWWLed \
+            Components/Adafruit_INA219 \
+            Components/BootHealth
 
       - name: Pull Docker Image
         run: docker pull docker.io/pjakobs/sming:latest

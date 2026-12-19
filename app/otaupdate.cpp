@@ -167,6 +167,7 @@
  *       this behaviour might have to do with wether rom0 or rom1 was active when triggering the OTA.
 */
 #include <otaupdate.h>
+#include <boothealth_firmware.h>
 #include <RGBWWCtrl.h>
 
 void ApplicationOTA::broadcastOtaStatus(int step, const String& message)
@@ -245,7 +246,7 @@ void ApplicationOTA::start(String romurl)
 		broadcastOtaStatus(0, F("OTA watchdog timeout - rebooting to recover"));
 		otaUpdater.reset();
 		status = OTASTATUS::OTA_FAILED;
-		System.restart();
+		firmwareBootHealth().requestRestart(boothealth::RestartReason::OtaRecovery);
 	});
 	otaWatchdog.startOnce();
 
@@ -271,22 +272,6 @@ void ApplicationOTA::start(String romurl)
 	 * ############################################################
 	 */
 	otaUpdater->start();
-}
-
-void ApplicationOTA::doSwitch()
-{
-	app.wsBroadcast(F("notification"), F("Switching ROM"));
-	auto before = ota.getRunningPartition();
-	auto after = ota.getNextBootPartition();
-
-	cdebug_i(APPLICATIONOTA, "ApplicationOTA::doSwitch: " ANSI_COLOR_BLUE "Swapping from " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE " @0x" ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE " to " ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE " @0x" ANSI_COLOR_CYAN "%s" ANSI_COLOR_BLUE "" ANSI_COLOR_RESET, before.name(), String(before.address(), HEX), after.name(),
-			String(after.address(), HEX));
-	if(ota.setBootPartition(after)) {
-		cdebug_i(APPLICATIONOTA, "ApplicationOTA::doSwitch: " ANSI_COLOR_BLUE "Restarting...\r\n" ANSI_COLOR_RESET);
-		System.restart();
-	} else {
-		cdebug_i(APPLICATIONOTA, "ApplicationOTA::doSwitch: " ANSI_COLOR_BLUE "Switch failed." ANSI_COLOR_RESET);
-	}
 }
 
 /*
@@ -408,7 +393,9 @@ void ApplicationOTA::upgradeCallback(Ota::Network::HttpUpgrader& client, bool re
 		 * ##### HIGH RISK: IMMEDIATE REBOOT TO NEW PARTITION  #####
 		 * ##########################################################
 		 */
-		System.restart();
+		// OTA owns partition selection; BootHealth records the deliberate
+		// restart and invokes the rebooter.
+		firmwareBootHealth().requestRestart(boothealth::RestartReason::OtaComplete);
 	} else {
 		status = OTASTATUS::OTA_FAILED;
 		ota.abort();
@@ -427,7 +414,7 @@ void ApplicationOTA::upgradeCallback(Ota::Network::HttpUpgrader& client, bool re
 			 * ##### Restores OTA reachability after failure.   #####
 			 * ########################################################
 			 */
-			System.restart();
+			firmwareBootHealth().requestRestart(boothealth::RestartReason::OtaRecovery);
 		});
 		otaWatchdog.startOnce();
 	}

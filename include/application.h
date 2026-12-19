@@ -91,13 +91,12 @@ public:
     void checkRam();
     void reportCrashDump();
 
-    // Crash-loop rollback guard: switch to the other ROM after repeated quick crashes.
+    // Crash-loop rollback guard: switch to the other boot partition after repeated quick crashes.
     void checkCrashLoop();
     void markFirmwareHealthy();
 
-#if defined(ARCH_ESP8266) || defined(ARCH_ESP32)
     void readCrashDump();
-#endif
+
 #ifdef ARCH_ESP8266
     inline bool isTempBoot() { return _bootmode == MODE_TEMP_ROM; };
 #else
@@ -105,7 +104,7 @@ public:
 #endif
     int getRomSlot();
     //inline int getBootMode() { return _bootmode; };
-    void switchRom();
+    void switchBootPartition();
 
     void onCommandRelay(const String& method, const JsonObject& json);
     void onCommandRelay(const String& method, const String& rpcMessage);
