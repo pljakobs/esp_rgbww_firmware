@@ -24,6 +24,10 @@ on:
           - 5.1/develop
           - 5.1/testing
           - 5.1/prod
+          - 5.2/experimental
+          - 5.2/develop
+          - 5.2/testing
+          - 5.2/prod
 
 jobs:
   get-version:
