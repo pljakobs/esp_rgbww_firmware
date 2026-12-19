@@ -365,11 +365,15 @@ used by existing stack-dump decoders.
 
 A **Crash Loop Guard** persists its **Boot State Store** in retained memory on
 targets (in-memory on Host). Repeated unexpected reboots increment a counter;
-after `CRASHLOOP_THRESHOLD` reboots the firmware switches to the other ROM, and
-after `CRASHLOOP_MAX_SWITCHES` switches it stops flipping and stays on the
-current ROM until a power-cycle, re-flash, or OTA. **Healthy Boot** marking after
-`CRASHLOOP_HEALTHY_MS` uptime clears the counters. These values are build-time
-constants; no runtime configuration is required.
+after `CRASHLOOP_THRESHOLD` reboots BootHealth requests a switch to the other
+boot partition, and after `CRASHLOOP_MAX_SWITCHES` switches it stops flipping and
+stays on the current partition until a power-cycle, re-flash, or OTA. Firmware
+adapters perform the OTA partition selection and restart; OTA itself keeps
+ownership of download, verification and staging. Graceful application, OTA and
+webapp-update restarts are recorded as deliberate so they do not increment the
+crash counter. **Healthy Boot** marking after `CRASHLOOP_HEALTHY_MS` uptime clears
+the counters. These values are build-time constants; no runtime configuration is
+required. The `switch_rom` command name is unchanged.
 
 ### First-time setup steps
 

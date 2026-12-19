@@ -233,7 +233,6 @@
 #define CRASH_RTC_MAGIC_OVERFLOW 0xBAD57AC0u
 #define CRASH_COREDUMP_MAGIC 0xC0DEDC0Du // ESP32: dump recovered from the coredump partition
 #define CRASH_METADATA_WORDS 10
-#define CRASH_STACK_WORDS 50
 
 
 /*------------------------------------------------
