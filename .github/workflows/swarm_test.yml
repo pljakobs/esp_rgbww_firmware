@@ -50,7 +50,18 @@ jobs:
         with:
           ref: ${{ inputs.branch || github.ref }}
           fetch-depth: 1
-          submodules: recursive
+          submodules: false
+
+      - name: Init submodules (non-recursive)
+        run: |
+          # Non-recursive: the BootHealth submodule carries self-referential
+          # samples/*/libs/BootHealth gitlinks; recursing clones the repo into
+          # itself exponentially.
+          git submodule sync
+          git submodule update --init \
+            Components/RGBWWLed \
+            Components/Adafruit_INA219 \
+            Components/BootHealth
 
       - name: Ensure host TUN/TAP support
         if: always()
