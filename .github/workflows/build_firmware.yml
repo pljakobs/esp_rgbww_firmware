@@ -15,10 +15,12 @@ on:
     branches:
       - '5.0/**'
       - '5.1/**'
+      - '5.2/**'
   pull_request:
     branches:
       - '5.0/**'
       - '5.1/**'
+      - '5.2/**'
   workflow_dispatch:
     inputs:
       branch:
@@ -134,8 +136,14 @@ jobs:
 
       - name: Synchronize submodules
         run: |
-          git submodule sync --recursive
-          git submodule update --init --recursive
+          # Non-recursive: the BootHealth submodule carries self-referential
+          # samples/*/libs/BootHealth gitlinks; recursing clones the repo into
+          # itself exponentially. Init only the top-level submodule paths.
+          git submodule sync
+          git submodule update --init \
+            Components/RGBWWLed \
+            Components/Adafruit_INA219 \
+            Components/BootHealth
 
       - name: Create CI build tag
         if: ${{ github.event_name == 'push' }}
@@ -461,8 +469,14 @@ jobs:
 
       - name: Synchronize submodules
         run: |
-          git submodule sync --recursive
-          git submodule update --init --recursive
+          # Non-recursive: the BootHealth submodule carries self-referential
+          # samples/*/libs/BootHealth gitlinks; recursing clones the repo into
+          # itself exponentially. Init only the top-level submodule paths.
+          git submodule sync
+          git submodule update --init \
+            Components/RGBWWLed \
+            Components/Adafruit_INA219 \
+            Components/BootHealth
 
       - name: Verify RGBWWLed release pin
         env:
@@ -691,7 +705,7 @@ jobs:
   host-smoke-test:
     needs: generate-matrix
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'push' && (startsWith(github.ref_name, '5.0/') || startsWith(github.ref_name, '5.1/')) }}
+    if: ${{ github.event_name == 'push' && (startsWith(github.ref_name, '5.0/') || startsWith(github.ref_name, '5.1/') || startsWith(github.ref_name, '5.2/')) }}
 
     steps:
       - name: Checkout Repository
@@ -702,8 +716,14 @@ jobs:
 
       - name: Synchronize submodules
         run: |
-          git submodule sync --recursive
-          git submodule update --init --recursive
+          # Non-recursive: the BootHealth submodule carries self-referential
+          # samples/*/libs/BootHealth gitlinks; recursing clones the repo into
+          # itself exponentially. Init only the top-level submodule paths.
+          git submodule sync
+          git submodule update --init \
+            Components/RGBWWLed \
+            Components/Adafruit_INA219 \
+            Components/BootHealth
 
       - name: Pull Docker Image
         run: docker pull docker.io/pjakobs/sming:latest

@@ -345,13 +345,35 @@ Boot
                      │    ├─ Set hostname (device_name, or "Lightinator_<chipid>")
                      │    ├─ Start network services (HTTP, WebSocket, event server)
                      │    ├─ Get IP → start mDNS, register controller, start MQTT (if enabled)
-                     │    ├─ Report any saved crash dump via syslog
+                     │    ├─ Drain pre-network syslog buffer, then report any saved crash dump
                      │    └─ Stop AP after short delay (1 s normal / 90 s new-connection)
                      │
                      └─ Failed / wrong password
                           ├─ Start AP (fallback)
                           └─ Scan for networks
 ```
+
+Boot Health is a standalone library (`Components/BootHealth`) with a
+platform-neutral core and architecture-specific adapters selected by the build.
+Saved **Crash Evidence** is read and cleared through the library (RTC memory on
+ESP8266, flash coredump on ESP32, no-op on Host). The library formats crash
+reports and emits them through application-owned line sinks; the firmware routes
+those lines through its normal logger to Serial and UDP syslog. Reports are
+emitted only after the pre-network syslog buffer has drained, and are paced so
+other log lines cannot interleave with the dump. This preserves the line format
+used by existing stack-dump decoders.
+
+A **Crash Loop Guard** persists its **Boot State Store** in retained memory on
+targets (in-memory on Host). Repeated unexpected reboots increment a counter;
+after `CRASHLOOP_THRESHOLD` reboots BootHealth requests a switch to the other
+boot partition, and after `CRASHLOOP_MAX_SWITCHES` switches it stops flipping and
+stays on the current partition until a power-cycle, re-flash, or OTA. Firmware
+adapters perform the OTA partition selection and restart; OTA itself keeps
+ownership of download, verification and staging. Graceful application, OTA and
+webapp-update restarts are recorded as deliberate so they do not increment the
+crash counter. **Healthy Boot** marking after `CRASHLOOP_HEALTHY_MS` uptime clears
+the counters. These values are build-time constants; no runtime configuration is
+required. The `switch_rom` command name is unchanged.
 
 ### First-time setup steps
 
@@ -1414,6 +1436,16 @@ The AP password defaults to `configesp` and should be changed before deployment.
 ---
 
 ## Building from Source
+
+### Firmware CI triggers
+
+The `firmwareBuild` workflow runs on pushes and pull requests targeting the
+`5.0/**`, `5.1/**` and `5.2/**` branches, plus manual dispatch. Pull-request
+builds run the host smoke test and the firmware build matrix; push builds
+additionally create CI provenance and release version tags and dispatch a
+schema update to the webapp repository. The 5.2 line currently covers
+`5.2/experimental` and builds ESP32/ESP32-C3 images; pages publication
+remains limited to the `5.0`/`5.1` lines.
 
 ### CI build container
 

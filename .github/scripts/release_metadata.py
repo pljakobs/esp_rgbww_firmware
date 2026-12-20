@@ -6,12 +6,15 @@ import sys
 RELEASES = {
     "5.0": {"socs": ("esp8266", "esp32", "esp32c3"), "rgbwwled_version": "0.10.1"},
     "5.1": {"socs": ("esp32", "esp32c3"), "rgbwwled_version": "0.11.0"},
+    "5.2": {"socs": ("esp32", "esp32c3"), "rgbwwled_version": "0.11.0"},
 }
-STAGES = {"develop", "testing", "prod"}
+STAGES = {"develop", "testing", "prod", "experimental"}
 
 
 def resolve_branch(branch):
-    match = re.fullmatch(r"(5\.[01])/(develop|testing|prod)", branch)
+    match = re.fullmatch(r"(5\.[012])/(develop|testing|prod)", branch)
+    if not match:
+        match = re.fullmatch(r"(5\.2)/(experimental)", branch)
     if not match:
         raise ValueError(f"Unsupported firmware release ref: {branch}")
 
