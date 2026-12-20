@@ -566,6 +566,9 @@ Also available via WebSocket JSON-RPC command `blink`.
 ### `GET /data` / `POST /data`
 
 Read and write the application data store (groups, scenes, presets, controller registry).
+Presets, groups and scenes may carry an optional `status` sync-lifecycle flag
+(`new`/`updated`/`active`/`deleting`/`deleted`, absent means `active`); see
+[API_SCHEMA.md](API_SCHEMA.md) for the sync semantics.
 
 ### `GET /hosts`
 

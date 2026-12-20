@@ -1,5 +1,14 @@
 # Release Notes
 
+## Unreleased
+
+### API and data store
+
+- Added an optional `status` sync-lifecycle flag (`new`/`updated`/`active`/
+  `deleting`/`deleted`, absent means `active`) to presets, groups and scenes in
+  `/data`. Additive schema extension; firmware stores and exports it verbatim
+  for sync clients (ADR 0002). See API_SCHEMA.md.
+
 ## 2026-10-28
 
 - fixed a few errors in mDNS / Controller handling that lead to ALIAS updates 
