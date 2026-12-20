@@ -56,6 +56,12 @@
           "ts":{
             "type":"integer"
           },
+          "status":{
+            "description":"Sync lifecycle state (ADR 0002): new/updated/active/deleting/deleted. Absent means active.",
+            "type":"string",
+            "enum":["new","updated","active","deleting","deleted"],
+            "default":"active"
+          },
           "icon":{
             "type":"string",
             "default":"palette"
@@ -105,6 +111,12 @@
             "type":"string",
             "default":"light_groups"
           },
+          "status":{
+            "description":"Sync lifecycle state (ADR 0002): new/updated/active/deleting/deleted. Absent means active.",
+            "type":"string",
+            "enum":["new","updated","active","deleting","deleted"],
+            "default":"active"
+          },
           "controller_ids":{
             "type":"array",
             "items": {
@@ -141,6 +153,12 @@
           "icon":{
             "type":"string",
             "default":"scene"
+          },
+          "status":{
+            "description":"Sync lifecycle state (ADR 0002): new/updated/active/deleting/deleted. Absent means active.",
+            "type":"string",
+            "enum":["new","updated","active","deleting","deleted"],
+            "default":"active"
           },
           "transition":{
             "type":"object",
