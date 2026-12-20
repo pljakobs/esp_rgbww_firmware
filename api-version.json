@@ -2,7 +2,7 @@
   "apiVersion": "1.0.0-inferred.1",
   "status": "inferred",
   "schemaHashAlgorithm": "sha256",
-  "schemaHash": "8b8c2bfdcdd00c5d4c53893ec23a4072219a84fb1fe4c77bd76f092af3919b02",
+  "schemaHash": "62f0413848309c0a09aba99c9ff3b2a3b4bc72eedcb6b15ecf9688d0e278466d",
   "sourceSchemas": [
     {
       "database": "Definitions",
@@ -31,8 +31,8 @@
       "source": "app-data.cfgdb",
       "projection": "schema/app-data.schema.json",
       "persistent": true,
-      "sourceHash": "ab207965584c4c493a58bbc0425984bda3aec4232f3ae9919bf60b242c8a2759",
-      "projectionHash": "c2b0a0c85d2a9a25cc730d20010bc5421baad357a3fc4f5454a9b1b6ebfe99b9"
+      "sourceHash": "8b814962b2caa214420f5a3ab01bbc466c447583445a4ce9c2da22744213665d",
+      "projectionHash": "8e8f20c185b6a13360af327a96ea7e54d4ee2dfb9e24fb754d18d16308db0034"
     }
   ],
   "artifacts": [
