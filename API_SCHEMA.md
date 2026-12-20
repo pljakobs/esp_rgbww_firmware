@@ -160,6 +160,24 @@ Preset timestamps use Unix seconds, fitting ConfigDB's signed integer storage.
 Writes require readback verification. There is no cross-client compare-and-swap
 guarantee; clients should read the latest preset before changing one membership.
 
+### Sync-lifecycle status flag
+
+Presets, groups and scenes in `/data` carry an optional `status` field describing
+their sync lifecycle (ADR 0002):
+
+```json
+{ "id": "preset-1", "name": "Warm", "status": "active" }
+```
+
+Allowed values are `new`, `updated`, `active`, `deleting` and `deleted`; an
+absent `status` means `active`. The field is additive: older clients ignore it
+and older firmware drops it on import. Sync clients use it to propagate deletes
+reliably — an object marked `deleting`/`deleted` is a tombstone that must not be
+resurrected by replication from another controller, and clients promote
+`new`/`updated` objects to `active` once they are confirmed on all reachable
+controllers. Firmware itself does not interpret the flag; it stores and exports
+it verbatim.
+
 ### Animation capacity
 
 Queue depth is already advertised by `/info` as `rgbww.queuesize`; no new
