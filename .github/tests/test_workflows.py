@@ -525,9 +525,10 @@ for (const [job, condition] of Object.entries(conditions)) {
                                 env=self.environment, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         events = document["on"]
-        self.assertEqual(events["workflow_run"]["branches"][-2:], ["5.0/**", "5.1/**"])
+        self.assertEqual(events["workflow_run"]["branches"][-3:], ["5.0/**", "5.1/**", "5.2/**"])
         options = events["workflow_dispatch"]["inputs"]["branch"]["options"]
-        self.assertEqual(options[:6], ["5.0/develop", "5.0/testing", "5.0/prod", "5.1/develop", "5.1/testing", "5.1/prod"])
+        self.assertEqual(options[:10], ["5.0/develop", "5.0/testing", "5.0/prod", "5.1/develop", "5.1/testing", "5.1/prod",
+                                        "5.2/experimental", "5.2/develop", "5.2/testing", "5.2/prod"])
 
     def test_publisher_resolves_refs_without_checkout_of_triggering_source(self):
         document = workflow("deploy-pages.yml")
@@ -603,7 +604,8 @@ for (const [job, condition] of Object.entries(conditions)) {
         self.assertEqual(events["push"]["branches"], canonical)
         self.assertEqual(events["pull_request"]["branches"], canonical)
         options = events["workflow_dispatch"]["inputs"]["branch"]["options"]
-        self.assertEqual(options, ["5.0/develop", "5.0/testing", "5.0/prod", "5.1/develop", "5.1/testing", "5.1/prod"])
+        self.assertEqual(options, ["5.0/develop", "5.0/testing", "5.0/prod", "5.1/develop", "5.1/testing", "5.1/prod",
+                                   "5.2/experimental", "5.2/develop", "5.2/testing", "5.2/prod"])
 
     def test_self_hosted_swarm_never_runs_pr_code(self):
         document = workflow("swarm_test.yml")
