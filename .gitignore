@@ -63,8 +63,10 @@ include/filelist.h
 pullall
 
 #exclude documentation for now
-docs
 docs/*
+# but keep agent/domain docs (glossary, ADRs)
+!docs/adr/
+!docs/agents/
 html
 html/*
 local-doc-archive/
