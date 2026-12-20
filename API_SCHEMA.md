@@ -62,6 +62,24 @@ Generate strict Ajv standalone validators with coercion, defaults, and property 
 
 ## Inferred Compatibility
 
+### Sync-lifecycle status flag
+
+Presets, groups and scenes in `/data` carry an optional `status` field describing
+their sync lifecycle (ADR 0002):
+
+```json
+{ "id": "preset-1", "name": "Warm", "status": "active" }
+```
+
+Allowed values are `new`, `updated`, `active`, `deleting` and `deleted`; an
+absent `status` means `active`. The field is additive: older clients ignore it
+and older firmware drops it on import. Sync clients use it to propagate deletes
+reliably — an object marked `deleting`/`deleted` is a tombstone that must not be
+resurrected by replication from another controller, and clients promote
+`new`/`updated` objects to `active` once they are confirmed on all reachable
+controllers. Firmware itself does not interpret the flag; it stores and exports
+it verbatim.
+
 - JSON-RPC `color` is overloaded: empty params read color state, while non-empty params execute a color command. `getColor` is the unambiguous read alias.
 - The firmware accepts aliases such as `getInfo`, `getNetworks`, `on`, and `off`; generated clients should emit canonical names.
 - The frontend currently probes JSON-RPC `hosts`, but the WebSocket handler cannot send the stream response and returns method-not-found. The frontend then falls back to `GET /hosts`; `hosts` is therefore not listed as a JSON-RPC method.
