@@ -19,17 +19,21 @@ class StatusSchemaTests(unittest.TestCase):
         cls.projection = json.loads((ROOT / "schema/app-data.schema.json").read_text())
 
     def test_every_syncable_item_carries_the_status_flag(self):
+        # The status contract lives in one shared $defs entry so the ConfigDB
+        # generator emits a single enum typeinfo for all categories.
+        status = self.schema["$defs"]["sync_status"]
+        self.assertEqual(status["type"], "string")
+        self.assertEqual(status["enum"], STATUSES)
+        self.assertEqual(status["default"], "active")
         for category in SYNCABLE:
             with self.subTest(category=category):
-                status = self.schema["properties"][category]["items"]["properties"]["status"]
-                self.assertEqual(status["type"], "string")
-                self.assertEqual(status["enum"], STATUSES)
-                self.assertEqual(status["default"], "active")
+                prop = self.schema["properties"][category]["items"]["properties"]["status"]
+                self.assertEqual(prop["$ref"], "#/$defs/sync_status")
                 # Absent status must stay legal so pre-5.3 stored objects need no migration.
                 self.assertNotIn("status", self.schema["properties"][category]["items"].get("required", []))
 
     def test_status_values_are_validated(self):
-        validator = Draft7Validator(self.schema["properties"]["scenes"]["items"]["properties"]["status"])
+        validator = Draft7Validator(self.schema["$defs"]["sync_status"])
         for value in STATUSES:
             with self.subTest(valid=value):
                 self.assertTrue(validator.is_valid(value))
@@ -38,11 +42,14 @@ class StatusSchemaTests(unittest.TestCase):
                 self.assertFalse(validator.is_valid(value))
 
     def test_generated_projection_preserves_the_status_contract(self):
+        # The projection rewrites "#/$defs/..." refs to "#/definitions/...".
         for category in SYNCABLE:
             with self.subTest(category=category):
                 source = self.schema["properties"][category]["items"]["properties"]["status"]
                 projected = self.projection["properties"][category]["items"]["properties"]["status"]
-                self.assertEqual(projected, source)
+                self.assertEqual(projected, {"$ref": "#/definitions/sync_status"})
+                self.assertEqual(source["$ref"], "#/$defs/" + projected["$ref"].rsplit("/", 1)[-1])
+        self.assertEqual(self.projection["definitions"]["sync_status"], self.schema["$defs"]["sync_status"])
 
 
 if __name__ == "__main__":
