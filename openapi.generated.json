@@ -2509,6 +2509,9 @@
                 "ts": {
                   "type": "integer"
                 },
+                "status": {
+                  "$ref": "#/components/schemas/AppData/definitions/sync_status"
+                },
                 "icon": {
                   "type": "string",
                   "default": "palette"
@@ -2563,6 +2566,9 @@
                   "type": "string",
                   "default": "light_groups"
                 },
+                "status": {
+                  "$ref": "#/components/schemas/AppData/definitions/sync_status"
+                },
                 "controller_ids": {
                   "type": "array",
                   "items": {
@@ -2604,6 +2610,9 @@
                 "icon": {
                   "type": "string",
                   "default": "scene"
+                },
+                "status": {
+                  "$ref": "#/components/schemas/AppData/definitions/sync_status"
                 },
                 "transition": {
                   "type": "object",
@@ -2997,6 +3006,18 @@
                 "$ref": "#/components/schemas/AppData/definitions/parabola"
               }
             }
+          },
+          "sync_status": {
+            "description": "Sync lifecycle state (ADR 0002): new/updated/active/deleting/deleted. Absent means active.",
+            "type": "string",
+            "enum": [
+              "new",
+              "updated",
+              "active",
+              "deleting",
+              "deleted"
+            ],
+            "default": "active"
           }
         },
         "title": "Lightinator persistent application data",
