@@ -88,16 +88,7 @@
             "type": "integer"
           },
           "status": {
-            "description": "Sync lifecycle state (ADR 0002): new/updated/active/deleting/deleted. Absent means active.",
-            "type": "string",
-            "enum": [
-              "new",
-              "updated",
-              "active",
-              "deleting",
-              "deleted"
-            ],
-            "default": "active"
+            "$ref": "#/definitions/sync_status"
           },
           "icon": {
             "type": "string",
@@ -154,16 +145,7 @@
             "default": "light_groups"
           },
           "status": {
-            "description": "Sync lifecycle state (ADR 0002): new/updated/active/deleting/deleted. Absent means active.",
-            "type": "string",
-            "enum": [
-              "new",
-              "updated",
-              "active",
-              "deleting",
-              "deleted"
-            ],
-            "default": "active"
+            "$ref": "#/definitions/sync_status"
           },
           "controller_ids": {
             "type": "array",
@@ -208,16 +190,7 @@
             "default": "scene"
           },
           "status": {
-            "description": "Sync lifecycle state (ADR 0002): new/updated/active/deleting/deleted. Absent means active.",
-            "type": "string",
-            "enum": [
-              "new",
-              "updated",
-              "active",
-              "deleting",
-              "deleted"
-            ],
-            "default": "active"
+            "$ref": "#/definitions/sync_status"
           },
           "transition": {
             "type": "object",
@@ -611,6 +584,18 @@
           "$ref": "#/definitions/parabola"
         }
       }
+    },
+    "sync_status": {
+      "description": "Sync lifecycle state (ADR 0002): new/updated/active/deleting/deleted. Absent means active.",
+      "type": "string",
+      "enum": [
+        "new",
+        "updated",
+        "active",
+        "deleting",
+        "deleted"
+      ],
+      "default": "active"
     }
   },
   "$id": "https://lightinator.de/schemas/app-data.schema.json",
