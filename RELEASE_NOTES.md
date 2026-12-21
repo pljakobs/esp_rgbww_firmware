@@ -1,5 +1,16 @@
 # Release Notes
 
+## Unreleased
+
+### API and schema
+
+- Scenes now carry a flat `blocks` array that replaces the legacy `settings`
+  array (breaking change for clients). Each animation block carries its own
+  `light` index (`-1` preserves legacy default-light targeting), `light_id`,
+  `controller_id`, `pos`, `color`, `from`, and `transition`, so per-step
+  transitions are stored per block. Clients must migrate `settings` entries to
+  blocks; the firmware itself only persists scene data and does not play scenes.
+
 ## 2026-10-14
 
 ### Reliability and discovery

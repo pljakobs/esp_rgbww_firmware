@@ -193,91 +193,13 @@
             "$ref": "#/definitions/sync_status"
           },
           "transition": {
-            "type": "object",
-            "properties": {
-              "d": {
-                "type": "integer"
-              },
-              "t": {
-                "type": "integer"
-              },
-              "s": {
-                "type": "integer"
-              },
-              "cmd": {
-                "type": "string"
-              },
-              "q": {
-                "type": "string"
-              },
-              "r": {
-                "type": "boolean"
-              }
-            }
+            "$ref": "#/definitions/transition"
           },
-          "settings": {
+          "blocks": {
+            "description": "Ordered animation blocks. Clients play them back-to-back per controller in pos order; blocks without pos keep array order. Replaces the legacy settings array.",
             "type": "array",
             "items": {
-              "type": "object",
-              "properties": {
-                "controller_id": {
-                  "type": "string"
-                },
-                "light": {
-                  "description": "Controller-local API index. -1 preserves legacy default-light targeting.",
-                  "type": "integer",
-                  "minimum": -1,
-                  "maximum": 65535,
-                  "default": -1
-                },
-                "light_id": {
-                  "description": "Persistent light UUID. Clients resolve its current index before playback.",
-                  "type": "string",
-                  "default": ""
-                },
-                "pos": {
-                  "type": "integer"
-                },
-                "transition": {
-                  "type": "object",
-                  "properties": {
-                    "d": {
-                      "type": "integer"
-                    },
-                    "t": {
-                      "type": "integer"
-                    },
-                    "s": {
-                      "type": "integer"
-                    },
-                    "cmd": {
-                      "type": "string"
-                    },
-                    "q": {
-                      "type": "string"
-                    },
-                    "r": {
-                      "type": "boolean"
-                    }
-                  }
-                },
-                "color": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/definitions/Preset"
-                    },
-                    {
-                      "$ref": "#/definitions/hsv"
-                    },
-                    {
-                      "$ref": "#/definitions/hsvct"
-                    },
-                    {
-                      "$ref": "#/definitions/raw"
-                    }
-                  ]
-                }
-              }
+              "$ref": "#/definitions/animation_block"
             }
           }
         }
@@ -582,6 +504,97 @@
         "ct": {
           "description": "Parabolic coefficients for Color Temperature curve",
           "$ref": "#/definitions/parabola"
+        }
+      }
+    },
+    "transition": {
+      "description": "Fade parameters mirroring the wire command fields: t/s/d durations, cmd override, q queue policy, r relative flag.",
+      "type": "object",
+      "properties": {
+        "d": {
+          "type": "integer"
+        },
+        "t": {
+          "type": "integer"
+        },
+        "s": {
+          "type": "integer"
+        },
+        "cmd": {
+          "type": "string"
+        },
+        "q": {
+          "type": "string"
+        },
+        "r": {
+          "type": "boolean"
+        }
+      }
+    },
+    "animation_block": {
+      "description": "One step of a scene timeline: a target color plus the transition used to reach it. Flat list on the scene; clients group by light_id for editing and concatenate per controller in pos order for playback.",
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "light_id": {
+          "description": "Persistent light UUID. Empty means the controller's default light. Clients resolve the UUID to its current index before playback.",
+          "type": "string",
+          "default": ""
+        },
+        "controller_id": {
+          "type": "string"
+        },
+        "light": {
+          "description": "Controller-local API index. -1 preserves legacy default-light targeting.",
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 65535,
+          "default": -1
+        },
+        "pos": {
+          "description": "Execution order within the scene. Blocks without pos keep array order.",
+          "type": "integer"
+        },
+        "color": {
+          "oneOf": [
+            {
+              "$ref": "#/definitions/Preset"
+            },
+            {
+              "$ref": "#/definitions/hsv"
+            },
+            {
+              "$ref": "#/definitions/hsvct"
+            },
+            {
+              "$ref": "#/definitions/raw"
+            }
+          ]
+        },
+        "from": {
+          "description": "Optional explicit fade start color. Absent means fade from the light's current color.",
+          "oneOf": [
+            {
+              "$ref": "#/definitions/Preset"
+            },
+            {
+              "$ref": "#/definitions/hsv"
+            },
+            {
+              "$ref": "#/definitions/hsvct"
+            },
+            {
+              "$ref": "#/definitions/raw"
+            }
+          ]
+        },
+        "transition": {
+          "$ref": "#/definitions/transition"
         }
       }
     },
