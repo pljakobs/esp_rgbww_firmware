@@ -12,7 +12,7 @@ class SceneTargetSchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.schema = json.loads((ROOT / "app-data.cfgdb").read_text())
-        cls.setting = cls.schema["properties"]["scenes"]["items"]["properties"]["settings"]["items"]
+        cls.setting = cls.schema["$defs"]["animation_block"]
 
     def test_selectors_are_optional_step_fields_not_colour_fields(self):
         properties = self.setting["properties"]
@@ -38,7 +38,7 @@ class SceneTargetSchemaTests(unittest.TestCase):
 
     def test_generated_projection_preserves_the_step_contract(self):
         projection = json.loads((ROOT / "schema/app-data.schema.json").read_text())
-        projected = projection["properties"]["scenes"]["items"]["properties"]["settings"]["items"]
+        projected = projection["definitions"]["animation_block"]
         for name in ("light", "light_id"):
             self.assertEqual(projected["properties"][name], self.setting["properties"][name])
 

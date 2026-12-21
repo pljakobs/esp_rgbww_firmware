@@ -8,6 +8,12 @@
   `deleting`/`deleted`, absent means `active`) to presets, groups and scenes in
   `/data`. Additive schema extension; firmware stores and exports it verbatim
   for sync clients (ADR 0002). See API_SCHEMA.md.
+- Scenes now carry a flat `blocks` array that replaces the legacy `settings`
+  array (breaking change for clients). Each animation block carries its own
+  `light` index (`-1` preserves legacy default-light targeting), `light_id`,
+  `controller_id`, `pos`, `color`, `from`, and `transition`, so per-step
+  transitions are stored per block. Clients must migrate `settings` entries to
+  blocks; the firmware itself only persists scene data and does not play scenes.
 
 ## 2026-12-18
 
@@ -69,6 +75,14 @@
   are read and cleared through the adapter, while existing crash-report output
   and ROM rollback behavior are preserved. No user-visible or configuration
   change.
+### API and schema
+
+- Scenes now carry a flat `blocks` array that replaces the legacy `settings`
+  array (breaking change for clients). Each animation block carries its own
+  `light` index (`-1` preserves legacy default-light targeting), `light_id`,
+  `controller_id`, `pos`, `color`, `from`, and `transition`, so per-step
+  transitions are stored per block. Clients must migrate `settings` entries to
+  blocks; the firmware itself only persists scene data and does not play scenes.
 
 ## 2026-10-14
 
