@@ -2,37 +2,37 @@
   "apiVersion": "1.0.0-inferred.1",
   "status": "inferred",
   "schemaHashAlgorithm": "sha256",
-  "schemaHash": "273ffd6f8177bd44557dce444cfba21bc6154fde7e18bdd5c0ddd71e412d831e",
+  "schemaHash": "367a42e99de81036b032cf306015170723b1b70bf4809d07b10b89da4681333b",
   "sourceSchemas": [
     {
       "database": "Definitions",
       "source": "defs.cfgdb",
       "persistent": false,
-      "sourceHash": "5b149ae213514b5527126bac397f4f9e5478c0a778a208848c3958fae89090f9"
+      "sourceHash": "de9d0845bc65bdc7ce763350280150dfe54f90dbe2f58f6b587b8a2ca20a34fc"
     },
     {
       "database": "Api",
       "source": "schema/json-rpc-api.cfgdb",
       "projection": "json-rpc-api.schema.json",
       "persistent": false,
-      "sourceHash": "3e854351caeae645918c4284d7031da502873b902f07798ef981428e17defa1d",
-      "projectionHash": "04a8f191a4b25c1cb24f3e2a0f4edb4151f40dcc3d711aeb259f85e93f6a65f4"
+      "sourceHash": "4bfaf9da42bbc803556912fe66dfb5440b7959ffa580201c97fe7ef09198b87e",
+      "projectionHash": "fdabfc3689e178c85036ef33f7fbbe0c51a20e789dbb64a8facf54f3721ed765"
     },
     {
       "database": "AppConfig",
       "source": "app-config.cfgdb",
       "projection": "schema/app-config.schema.json",
       "persistent": true,
-      "sourceHash": "eff1032108ab704e6d157ccc8bdf1bc920b72b85f703bc033feda133e74b8156",
-      "projectionHash": "ee9ec306ae7d873b801db1391f7c7e3871a87af0d64edcf3f7821efcff751b96"
+      "sourceHash": "704158fd841ace14d5ccd99b0bc6a6b554642404e3aad136230beeb18b2c31ba",
+      "projectionHash": "f64a6edde6a8433fbfc9c0e986f1cd9bb823228827b927795c7ebd97d351e835"
     },
     {
       "database": "AppData",
       "source": "app-data.cfgdb",
       "projection": "schema/app-data.schema.json",
       "persistent": true,
-      "sourceHash": "b97a51f8a50fefd667c8a35a7694ff556fd1fe8ec1430ad5438a5140d2a6a285",
-      "projectionHash": "c1a5fec3280b07c84b9522a4360a1c7a4f141b9945cceb1198d62b640c0eeaa5"
+      "sourceHash": "647123ba71c75e61a050433d34a29da454613c071fb89f7244d2540a4a98577f",
+      "projectionHash": "3075fbfb036f0cc4e5003a28c9248f9db615b7b6238280bfc4512bfedbca67e6"
     }
   ],
   "artifacts": [
@@ -44,6 +44,7 @@
     "app-data.cfgdb",
     "schema/app-config.schema.json",
     "schema/app-data.schema.json",
-    "openapi.json"
+    "openapi.json",
+    "openapi.generated.json"
   ]
 }
