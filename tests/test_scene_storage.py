@@ -36,20 +36,35 @@ def test_native_scene_storage(tmp_path):
         cwd=project, capture_output=True, text=True, timeout=30,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert "PASS: scene targets persist, reload and export/import unchanged" in run.stdout + run.stderr
+    assert "PASS: scene targets and animation blocks persist, reload and export/import unchanged" in run.stdout + run.stderr
     stored = json.loads((project / "scene-data/scenes.json").read_text())
     copied = json.loads((project / "scene-copy/scenes.json").read_text())
     assert copied == stored
-    steps = stored[0]["settings"]
-    assert steps[0]["light"] == -1
-    assert steps[0]["light_id"] in (None, "")
-    assert steps[0]["color"]["hsv"]["ct"] == 2700
-    assert steps[1]["light"] == 12
-    assert steps[1]["light_id"] == "remote-light"
-    assert steps[1]["color"]["raw"] == {"r": 1, "g": 2, "b": 3, "ww": 4, "cw": 5}
-    assert steps[2]["light"] == 8
-    assert steps[2]["light_id"] == "other-light"
-    assert steps[2]["color"] == {"Preset": {"id": "remote-preset"}}
+    blocks = stored[0]["blocks"]
+    assert len(blocks) == 5
+    assert blocks[0]["light"] == -1
+    assert blocks[0]["light_id"] in (None, "")
+    assert blocks[0]["color"]["hsv"]["ct"] == 2700
+    assert blocks[1]["light"] == 12
+    assert blocks[1]["light_id"] == "remote-light"
+    assert blocks[1]["color"]["raw"] == {"r": 1, "g": 2, "b": 3, "ww": 4, "cw": 5}
+    assert blocks[2]["light"] == 8
+    assert blocks[2]["light_id"] == "other-light"
+    assert blocks[2]["color"] == {"Preset": {"id": "remote-preset"}}
+    assert blocks[3]["id"] == "block-one"
+    assert blocks[3]["light_id"] == "block-light"
+    assert blocks[3]["controller_id"] == "block-controller"
+    assert blocks[3]["pos"] == 3
+    assert blocks[3]["color"]["hsv"]["ct"] == 3000
+    assert blocks[3]["color"]["hsv"]["s"] == 100
+    assert blocks[3]["from"] == {"Preset": {"id": "fade-preset"}}
+    assert blocks[3]["transition"] == {
+        "d": 1500, "t": 2, "s": 0, "cmd": "color", "q": "queue-a", "r": True,
+    }
+    assert blocks[4]["id"] == "block-two"
+    assert blocks[4]["pos"] == 5
+    assert blocks[4]["color"]["raw"] == {"r": 10, "g": 20, "b": 30, "ww": 40, "cw": 50}
+    assert blocks[4]["from"]["hsv"]["h"] == 200
     presets = json.loads((project / "scene-data/presets.json").read_text())
     assert presets[0]["favorite"] is True
     assert presets[0]["light_favorites"] == []
